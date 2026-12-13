@@ -1,0 +1,25 @@
+# Build artifacts
+/target/
+**/*.rs.bk
+Cargo.lock
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Runtime
+*.log
+nohup.out
+
+# Screenshots (add your own)
+docs/screenshot*.png
+
+# Temporary
+*.tmp
+*.temp

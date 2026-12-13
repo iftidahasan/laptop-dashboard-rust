@@ -1,0 +1,17 @@
+[package]
+name = "laptop-dashboard"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+axum = { version = "0.7", features = ["ws", "json", "multipart"] }
+tokio = { version = "1.38", features = ["full", "macros", "rt-multi-thread"] }
+sysinfo = "0.30"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tower-http = { version = "0.5", features = ["fs", "cors"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+futures-util = "0.3"
+uuid = { version = "1.7", features = ["v4", "serde"] }
+anyhow = "1.0"

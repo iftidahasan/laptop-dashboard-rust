@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Laptop Dashboard</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+    <script src="https://unpkg.com/htmx.org@1.9.10"></script>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+    <script src="/static/dashboard.js" defer></script>
+    <style>
+        :root {
+            --bg: #0d1117;
+            --bg-elevated: #161b22;
+            --border: #30363d;
+            --text: #e6edf3;
+            --text-muted: #8b949e;
+            --accent: #58a6ff;
+            --accent-dim: #1f6feb;
+            --green: #3fb950;
+            --yellow: #d29922;
+            --red: #f85149;
+            --purple: #a371f7;
+        }
+        * { font-family: 'Inter', sans-serif; }
+        .font-mono { font-family: 'JetBrains Mono', monospace; }
+        body { background: var(--bg); color: var(--text); }
+        .card { background: var(--bg-elevated); border: 1px solid var(--border); border-radius: 8px; }
+        .stat-card { background: linear-gradient(135deg, var(--bg-elevated) 0%, #12181f 100%); }
+        .sparkline { width: 100%; height: 48px; }
+        table { width: 100%; border-collapse: collapse; font-size: 12px; }
+        th, td { padding: 6px 10px; text-align: left; border-bottom: 1px solid var(--border); }
+        th { color: var(--text-muted); font-weight: 500; text-transform: uppercase; letter-spacing: 0.5px; font-size: 10px; }
+        tr:hover td { background: rgba(88, 166, 255, 0.05); }
+        .badge { display: inline-block; padding: 2px 8px; border-radius: 9999px; font-size: 10px; font-weight: 600; }
+        .badge-green { background: rgba(63, 185, 80, 0.15); color: var(--green); }
+        .badge-yellow { background: rgba(210, 153, 34, 0.15); color: var(--yellow); }
+        .badge-red { background: rgba(248, 81, 73, 0.15); color: var(--red); }
+        .badge-blue { background: rgba(88, 166, 255, 0.15); color: var(--accent); }
+        .badge-purple { background: rgba(163, 113, 247, 0.15); color: var(--purple); }
+        .ws-indicator { width: 8px; height: 8px; border-radius: 50%; transition: background 0.3s; }
+        .ws-connected { background: var(--green); box-shadow: 0 0 8px var(--green); }
+        .ws-disconnected { background: var(--red); box-shadow: 0 0 8px var(--red); }
+        .tab-btn { padding: 8px 16px; border-radius: 6px; font-weight: 500; transition: all 0.2s; }
+        .tab-btn.active { background: var(--accent-dim); color: white; }
+        .tab-btn:not(.active) { background: transparent; color: var(--text-muted); }
+        .tab-btn:not(.active):hover { background: var(--bg); color: var(--text); }
+        ::-webkit-scrollbar { width: 8px; height: 8px; }
+        ::-webkit-scrollbar-track { background: var(--bg); }
+        ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
+        ::-webkit-scrollbar-thumb:hover { background: #484f58; }
+        .chart-container { position: relative; height: 60px; }
+    </style>
+</head>
+<body class="min-h-screen">
+    <!-- Header -->
+    <header class="border-b border-[var(--border)] bg-[var(--bg-elevated)]/80 backdrop-blur-sm sticky top-0 z-50">
+        <div class="max-w-[1800px] mx-auto px-4 py-3 flex items-center justify-between">
+            <div class="flex items-center gap-4">
+                <h1 class="text-lg font-mono font-semibold tracking-tight">Laptop Dashboard</h1>
+                <span class="px-2 py-1 text-xs font-mono text-[var(--text-muted)] bg-[var(--bg)] rounded border border-[var(--border)]" id="hostname">loading...</span>
+            </div>
+            <div class="flex items-center gap-4">
+                <div class="flex items-center gap-2 text-sm text-[var(--text-muted)]">
+                    <span>WS:</span>
+                    <div class="ws-indicator ws-disconnected" id="ws-status"></div>
+                    <span id="ws-text">disconnected</span>
+                </div>
+                <div class="text-xs font-mono text-[var(--text-muted)]" id="uptime">—</div>
+            </div>
+        </div>
+    </header>
+
+    <main class="max-w-[1800px] mx-auto px-4 py-4 space-y-4">
+        <!-- Resource Cards Row -->
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4" id="resource-cards">
+            <!-- CPU -->
+            <div class="card stat-card p-4">
+                <div class="flex items-center justify-between mb-2">
+                    <span class="text-sm text-[var(--text-muted)]">CPU</span>
+                    <span class="text-xl font-mono font-semibold text-[var(--accent)]" id="cpu-pct">—%</span>
+                </div>
+                <div class="chart-container"><canvas id="cpu-chart" class="sparkline"></canvas></div>
+                <div class="mt-2 flex gap-4 text-xs text-[var(--text-muted)]">
+                    <span>Load: <span class="font-mono" id="load-avg">—</span></span>
+                    <span>Cores: <span class="font-mono" id="cpu-cores">—</span></span>
+                </div>
+            </div>
+
+            <!-- RAM -->
+            <div class="card stat-card p-4">
+                <div class="flex items-center justify-between mb-2">
+                    <span class="text-sm text-[var(--text-muted)]">Memory</span>
+                    <span class="text-xl font-mono font-semibold text-[var(--green)]" id="ram-pct">—%</span>
+                </div>
+                <div class="chart-container"><canvas id="ram-chart" class="sparkline"></canvas></div>
+                <div class="mt-2 text-xs text-[var(--text-muted)]">
+                    <span class="font-mono" id="ram-used">—</span> / <span class="font-mono" id="ram-total">—</span>
+                </div>
+            </div>
+
+            <!-- Disk -->
+            <div class="card stat-card p-4">
+                <div class="flex items-center justify-between mb-2">
+                    <span class="text-sm text-[var(--text-muted)]">Disk</span>
+                    <span class="text-xl font-mono font-semibold text-[var(--yellow)]" id="disk-pct">—%</span>
+                </div>
+                <div class="chart-container"><canvas id="disk-chart" class="sparkline"></canvas></div>
+                <div class="mt-2 text-xs text-[var(--text-muted)]">
+                    <span class="font-mono" id="disk-used">—</span> / <span class="font-mono" id="disk-total">—</span>
+                </div>
+            </div>
+
+            <!-- Network -->
+            <div class="card stat-card p-4">
+                <div class="flex items-center justify-between mb-2">
+                    <span class="text-sm text-[var(--text-muted)]">Network</span>
+                    <span class="text-xs font-mono text-[var(--purple)]" id="net-total">—</span>
+                </div>
+                <div class="chart-container"><canvas id="net-chart" class="sparkline"></canvas></div>
+                <div class="mt-2 flex gap-4 text-xs">
+                    <span class="text-[var(--green)] font-mono">↑ <span id="net-up">—</span></span>
+                    <span class="text-[var(--red)] font-mono">↓ <span id="net-down">—</span></span>
+                </div>
+            </div>
+        </div>
+
+        <!-- Tabs -->
+        <div class="card">
+            <div class="border-b border-[var(--border)] flex gap-2 p-2 overflow-x-auto" role="tablist">
+                <button class="tab-btn active" role="tab" data-tab="ports" onclick="switchTab('ports')">Ports</button>
+                <button class="tab-btn" role="tab" data-tab="processes" onclick="switchTab('processes')">Processes</button>
+                <button class="tab-btn" role="tab" data-tab="services" onclick="switchTab('services')">Services</button>
+            </div>
+
+            <!-- Ports Tab -->
+            <div class="p-4 overflow-x-auto" id="tab-ports" role="tabpanel">
+                <div class="flex items-center justify-between mb-3">
+                    <h3 class="font-semibold">Listening Ports</h3>
+                    <input type="text" id="port-filter" placeholder="Filter ports..." class="px-3 py-1.5 text-sm bg-[var(--bg)] border border-[var(--border)] rounded w-64 focus:outline-none focus:border-[var(--accent)]">
+                </div>
+                <table id="ports-table">
+                    <thead>
+                        <tr>
+                            <th>Port</th><th>Proto</th><th>PID</th><th>Process</th><th>User</th><th>Command</th>
+                        </tr>
+                    </thead>
+                    <tbody></tbody>
+                </table>
+            </div>
+
+            <!-- Processes Tab -->
+            <div class="p-4 overflow-x-auto hidden" id="tab-processes" role="tabpanel">
+                <div class="flex items-center justify-between mb-3">
+                    <h3 class="font-semibold">Top Processes</h3>
+                    <input type="text" id="proc-filter" placeholder="Filter processes..." class="px-3 py-1.5 text-sm bg-[var(--bg)] border border-[var(--border)] rounded w-64 focus:outline-none focus:border-[var(--accent)]">
+                </div>
+                <table id="processes-table">
+                    <thead>
+                        <tr>
+                            <th>PID</th><th>Name</th><th>CPU%</th><th>MEM%</th><th>MEM (MB)</th><th>User</th><th>Status</th><th>Command</th>
+                        </tr>
+                    </thead>
+                    <tbody></tbody>
+                </table>
+            </div>
+
+            <!-- Services Tab -->
+            <div class="p-4 hidden" id="tab-services" role="tabpanel">
+                <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                    <div>
+                        <h3 class="font-semibold mb-3 flex items-center gap-2">systemd Services <span class="text-xs text-[var(--text-muted)]" id="svc-systemd-count">—</span></h3>
+                        <table id="services-systemd-table">
+                            <thead>
+                                <tr><th>Name</th><th>Status</th><th>Description</th></tr>
+                            </thead>
+                            <tbody></tbody>
+                        </table>
+                    </div>
+                    <div>
+                        <h3 class="font-semibold mb-3 flex items-center gap-2">Docker Containers <span class="text-xs text-[var(--text-muted)]" id="svc-docker-count">—</span></h3>
+                        <table id="services-docker-table">
+                            <thead>
+                                <tr><th>Name</th><th>Status</th><th>Ports</th></tr>
+                            </thead>
+                            <tbody></tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- System Info Footer -->
+        <div class="card p-4 text-sm text-[var(--text-muted)]">
+            <div class="grid grid-cols-2 md:grid-cols-4 gap-4 font-mono" id="system-info">
+                <div><span>Kernel:</span> <span id="sys-kernel">—</span></div>
+                <div><span>Distro:</span> <span id="sys-distro">—</span></div>
+                <div><span>Arch:</span> <span id="sys-arch">—</span></div>
+                <div><span>CPU:</span> <span id="sys-cpu">—</span></div>
+            </div>
+        </div>
+    </main>
+</body>
+</html>
