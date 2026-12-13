@@ -149,5 +149,65 @@ fix: websocket reconnect on tab background
 docs: update api.md for new Services fields
 ```
 
+## Systemd Service (User-level, Auto-start on Boot)
+
+**Service file:** `~/.config/systemd/user/laptop-dashboard.service`
+
+```ini
+[Unit]
+Description=Laptop System Dashboard (Rust)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/home/whoami/laptop-dashboard-rust/target/release/laptop-dashboard
+WorkingDirectory=/home/whoami/laptop-dashboard-rust
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=laptop-dashboard
+
+# Security hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/whoami/laptop-dashboard-rust
+
+[Install]
+WantedBy=default.target
+```
+
+**Management commands:**
+```bash
+# Enable + start now (persists across reboots)
+systemctl --user enable --now laptop-dashboard.service
+
+# Status / logs
+systemctl --user status laptop-dashboard.service
+journalctl --user -u laptop-dashboard.service -f
+
+# Restart / stop
+systemctl --user restart laptop-dashboard.service
+systemctl --user stop laptop-dashboard.service
+
+# Disable auto-start
+systemctl --user disable laptop-dashboard.service
+```
+
+**Key points:**
+- User-level service (no sudo needed)
+- Runs on user login, stops on logout (unless `linger` enabled)
+- `Restart=always` — auto-recovers from crashes
+- Binds to `127.0.0.1:8080` — no port conflicts if only one instance
+
+**To run across reboots without login:**
+```bash
+sudo loginctl enable-linger $USER
+```
+This keeps the user systemd instance active after logout.
+
 ## Questions?
 Check `docs/` first. If unclear, the single source of truth is `src/main.rs` — read the collector functions and broadcast loop.
