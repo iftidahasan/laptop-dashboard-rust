@@ -17,8 +17,7 @@ Thumbs.db
 *.log
 nohup.out
 
-# Screenshots (add your own)
-docs/screenshot*.png
+# Screenshots (generated captures are tracked for the README/docs)
 
 # Temporary
 *.tmp
