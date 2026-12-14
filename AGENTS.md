@@ -1,23 +1,25 @@
 # AGENTS.md — Instructions for AI Agents Working on This Repo
 
 ## Project Overview
-**Laptop System Dashboard** — Real-time Linux system monitor. Single Rust binary (~3MB), Axum + sysinfo + tokio. WebSocket live updates. SPA frontend (Tailwind/Chart.js/htmx via CDN).
+**Laptop System Dashboard** — Real-time Linux system monitor. Single Rust binary (~3.7MB stripped), Axum + sysinfo + tokio. WebSocket live updates. Static SPA (custom CSS, vanilla JS, vendored Chart.js) with 11 tabs: Charts, Processes, Ports, Services, Sensors, Battery, Disks, Network, Logs, System, Control.
 
 ## Critical Rules
 
 ### DO NOT
-- ❌ Add build steps (npm, webpack, vite, etc.) — frontend is static CDN-only
+- ❌ Add build steps (npm, webpack, vite, etc.) — frontend is static; Chart.js is vendored under `static/vendor/`
 - ❌ Split `main.rs` into multiple files — single-file deployable binary is a feature
-- ❌ Add external runtime dependencies — only `sysinfo`, `axum`, `tokio`, `serde`, `uuid`
-- ❌ Change bind address from `127.0.0.1:8080` — security by design
+- ❌ Add external runtime dependencies — only `sysinfo`, `axum`, `tokio`, `serde`, `uuid`, `tower-http`, `tracing`, `futures-util`, `anyhow`
+- ❌ Change bind address from `127.0.0.1:8080` — security by design (hardcoded)
 - ❌ Add authentication/HTTPS — not the threat model
+- ❌ Let mutating endpoints run without the CSRF header or argument validation
 
 ### DO
 - ✅ Keep collectors as pure functions (`fn get_xxx(&System) -> Vec<Xxx>`)
 - ✅ Use `tokio::sync::Mutex` for async state (not `std::sync::Mutex`)
 - ✅ Broadcast via `tokio::sync::broadcast` channel
+- ✅ Require `X-Requested-With`/`X-CSRF-Token` on every POST and allowlist actions/units/signals
 - ✅ Update `docs/api.md` when adding WS message types or REST endpoints
-- ✅ Test with `cargo test` and manual `curl`/`websocat`
+- ✅ Test with `cargo test`, `cargo clippy`, and manual `curl`/`websocat`
 
 ## Architecture Notes
 
@@ -28,26 +30,36 @@ AppState {
     system: Arc<Mutex<System>>,
     disks: Arc<Mutex<Disks>>,
     networks: Arc<Mutex<Networks>>,
+    components: Arc<Mutex<Components>>,
     prev_net: Arc<Mutex<Option<(u64,u64,Instant)>>>,
+    prev_iface: Arc<Mutex<RateMap>>,
+    prev_disk: Arc<Mutex<DiskRateMap>>,
     counters: Arc<Mutex<Counters>>,
+    details: Arc<SystemDetails>,
 }
 ```
-All locks are **short-lived** — acquire, collect, release, broadcast.
+All locks are **short-lived** — acquire, collect, release, broadcast. Never hold
+a lock across a WebSocket send.
 
 ### WebSocket Protocol
 ```
 Client → Server: (nothing, just keep alive)
-Server → Client: { "type": "Init|Resources|Ports|Processes|Services", "data": ... }
+Server → Client: { "type": "Init|Resources|Ports|Processes|Services|Sensors|Battery|Disks|Network|SystemDetails", "data": ... }
 ```
-Message types are **tagged enums** — add new variants to `WsMessage` enum.
+Message types are **tagged enums** — add new variants to `WsMessage` enum and
+include the payload in `InitData`.
 
-### Broadcast Intervals (in `start_broadcast`)
-| Data | Interval | Counter Modulo |
-|------|----------|----------------|
-| Resources | 5s | every tick |
-| Ports | 15s | `port % 3 == 0` |
-| Processes | 10s | `proc % 2 == 0` |
-| Services | 30s | `svc % 6 == 0` |
+### Broadcast Intervals (in `start_broadcast`, 5s tick)
+| Data | Counter Modulo | Effective |
+|------|----------------|-----------|
+| Resources | every tick | 5s |
+| Processes | `% 2` | 10s |
+| Network | `% 2` | 10s |
+| Ports | `% 3` | 15s |
+| Sensors | `% 3` | 15s |
+| Disks | `% 6` | 30s |
+| Services | `% 6` | 30s |
+| Battery | `% 6` | 30s |
 
 ## Common Tasks
 
@@ -75,6 +87,7 @@ async fn api_xxx(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     axum::Json(get_xxx(&sys))
 }
 ```
+For POST endpoints, take `headers: HeaderMap` and reject unless `csrf_ok(&headers)`.
 
 ## Testing Commands
 ```bash
@@ -85,7 +98,7 @@ cargo check
 cargo test
 
 # Lint
-cargo clippy
+cargo clippy -- -D warnings
 
 # Format
 cargo fmt
@@ -95,6 +108,8 @@ cargo fmt
 
 # Test REST
 curl -s http://127.0.0.1:8080/api/system | jq .
+curl -s http://127.0.0.1:8080/api/health | jq .
+curl -s http://127.0.0.1:8080/api/docs -o /dev/null -w '%{http_code}\n'
 
 # Test WS (Python)
 python3 -c "
@@ -111,7 +126,10 @@ asyncio.run(t())
 |---------|------|
 | Backend | `src/main.rs` |
 | Frontend HTML | `static/index.html` |
+| Frontend CSS | `static/app.css` |
 | Frontend JS | `static/dashboard.js` |
+| Vendored Chart.js | `static/vendor/chart.umd.min.js` |
+| API docs page | `static/api-docs.html` (served at `/api/docs`) |
 | API Docs | `docs/api.md` |
 | Architecture | `docs/architecture.md` |
 | Dev Guide | `docs/development.md` |

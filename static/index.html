@@ -1,309 +1,779 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark" data-width="wide" data-contrast="normal">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="dark light">
+    <meta name="description" content="Local Linux laptop system dashboard">
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230d1117'/%3E%3Cpath d='M16 6l9 10-9 10-9-10z' fill='%2358a6ff'/%3E%3C/svg%3E">
     <title>Laptop Dashboard</title>
-    <script src="https://cdn.tailwindcss.com"></script>
-    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
-    <script src="https://unpkg.com/htmx.org@1.9.10"></script>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/static/app.css">
+    <script src="/static/vendor/chart.umd.min.js" defer></script>
     <script src="/static/dashboard.js" defer></script>
-    <style>
-        :root {
-            --bg: #0d1117;
-            --bg-elevated: #161b22;
-            --border: #30363d;
-            --text: #e6edf3;
-            --text-muted: #8b949e;
-            --accent: #58a6ff;
-            --accent-dim: #1f6feb;
-            --green: #3fb950;
-            --yellow: #d29922;
-            --red: #f85149;
-            --purple: #a371f7;
-        }
-        * { font-family: 'Inter', sans-serif; }
-        .font-mono { font-family: 'JetBrains Mono', monospace; }
-        body { background: var(--bg); color: var(--text); }
-        .card { background: var(--bg-elevated); border: 1px solid var(--border); border-radius: 8px; }
-        .stat-card { background: linear-gradient(135deg, var(--bg-elevated) 0%, #12181f 100%); }
-        .sparkline { width: 100%; height: 48px; }
-        table { width: 100%; border-collapse: collapse; font-size: 12px; }
-        th, td { padding: 6px 10px; text-align: left; border-bottom: 1px solid var(--border); }
-        th { color: var(--text-muted); font-weight: 500; text-transform: uppercase; letter-spacing: 0.5px; font-size: 10px; }
-        tr:hover td { background: rgba(88, 166, 255, 0.05); }
-        .badge { display: inline-block; padding: 2px 8px; border-radius: 9999px; font-size: 10px; font-weight: 600; }
-        .badge-green { background: rgba(63, 185, 80, 0.15); color: var(--green); }
-        .badge-yellow { background: rgba(210, 153, 34, 0.15); color: var(--yellow); }
-        .badge-red { background: rgba(248, 81, 73, 0.15); color: var(--red); }
-        .badge-blue { background: rgba(88, 166, 255, 0.15); color: var(--accent); }
-        .badge-purple { background: rgba(163, 113, 247, 0.15); color: var(--purple); }
-        .ws-indicator { width: 8px; height: 8px; border-radius: 50%; transition: background 0.3s; }
-        .ws-connected { background: var(--green); box-shadow: 0 0 8px var(--green); }
-        .ws-disconnected { background: var(--red); box-shadow: 0 0 8px var(--red); }
-        .tab-btn { padding: 8px 16px; border-radius: 6px; font-weight: 500; transition: all 0.2s; }
-        .tab-btn.active { background: var(--accent-dim); color: white; }
-        .tab-btn:not(.active) { background: transparent; color: var(--text-muted); }
-        .tab-btn:not(.active):hover { background: var(--bg); color: var(--text); }
-        ::-webkit-scrollbar { width: 8px; height: 8px; }
-        ::-webkit-scrollbar-track { background: var(--bg); }
-        ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
-        ::-webkit-scrollbar-thumb:hover { background: #484f58; }
-        .chart-container { position: relative; height: 60px; }
-    </style>
 </head>
-<body class="min-h-screen">
-    <!-- Header -->
-    <header class="border-b border-[var(--border)] bg-[var(--bg-elevated)]/80 backdrop-blur-sm sticky top-0 z-50">
-        <div class="max-w-[1800px] mx-auto px-4 py-3 flex items-center justify-between">
-            <div class="flex items-center gap-4">
-                <h1 class="text-lg font-mono font-semibold tracking-tight">Laptop Dashboard</h1>
-                <span class="px-2 py-1 text-xs font-mono text-[var(--text-muted)] bg-[var(--bg)] rounded border border-[var(--border)]" id="hostname">loading...</span>
+<body>
+    <a class="skip-link" href="#main">Skip to content</a>
+
+    <header class="app-header">
+        <div class="shell header-inner">
+            <div class="brand">
+                <span class="brand-mark" aria-hidden="true">◈</span>
+                <h1>Laptop Dashboard</h1>
+                <span class="badge badge-muted mono" id="hostname">loading…</span>
+                <span class="badge badge-muted mono" id="uptime">—</span>
             </div>
-            <div class="flex items-center gap-4">
-                <div class="flex items-center gap-2 text-sm text-[var(--text-muted)]">
-                    <span>WS:</span>
-                    <div class="ws-indicator ws-disconnected" id="ws-status"></div>
-                    <span id="ws-text">disconnected</span>
+            <div class="header-actions">
+                <div class="ws-status" id="ws-status" data-state="connecting" role="status" aria-live="polite">
+                    <span class="ws-dot" aria-hidden="true"></span>
+                    <span id="ws-text">connecting</span>
                 </div>
-                <div class="text-xs font-mono text-[var(--text-muted)]" id="uptime">—</div>
+                <button class="icon-btn" id="alerts-btn" type="button" aria-label="Alerts" title="Alerts">
+                    <span aria-hidden="true">🔔</span>
+                    <span class="count-badge hidden" id="alerts-count">0</span>
+                </button>
+                <button class="icon-btn" id="theme-btn" type="button" aria-label="Toggle theme" title="Toggle theme (T)">
+                    <span aria-hidden="true">🌙</span>
+                </button>
+                <button class="icon-btn" id="settings-btn" type="button" aria-label="Settings" title="Settings">
+                    <span aria-hidden="true">⚙</span>
+                </button>
+                <button class="icon-btn" id="palette-btn" type="button" aria-label="Command palette" title="Command palette (Ctrl+K)">
+                    <span aria-hidden="true">⌘K</span>
+                </button>
             </div>
+        </div>
+        <div class="reconnect-banner hidden" id="reconnect-banner" role="alert">
+            <span aria-hidden="true">⚠</span>
+            <span>Connection lost — reconnecting…</span>
         </div>
     </header>
 
-    <main class="max-w-[1800px] mx-auto px-4 py-4 space-y-4">
-        <!-- Resource Cards Row -->
-        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4" id="resource-cards">
-            <!-- CPU -->
-            <div class="card stat-card p-4">
-                <div class="flex items-center justify-between mb-2">
-                    <span class="text-sm text-[var(--text-muted)]">CPU</span>
-                    <span class="text-xl font-mono font-semibold text-[var(--accent)]" id="cpu-pct">—%</span>
+    <main class="shell" id="main">
+        <div class="sr-only" id="live-region" aria-live="polite" aria-atomic="true"></div>
+
+        <!-- Resource overview -->
+        <section class="cards" aria-label="Resource overview">
+            <article class="card stat-card">
+                <div class="stat-head">
+                    <span class="stat-label">CPU</span>
+                    <span class="stat-value tone-accent skeleton" id="cpu-pct">—%</span>
                 </div>
-                <div class="chart-container"><canvas id="cpu-chart" class="sparkline"></canvas></div>
-                <div class="mt-2 flex gap-4 text-xs text-[var(--text-muted)]">
-                    <span>Load: <span class="font-mono" id="load-avg">—</span></span>
-                    <span>Cores: <span class="font-mono" id="cpu-cores">—</span></span>
+                <div class="stat-chart"><canvas id="cpu-chart" aria-label="CPU usage history" role="img"></canvas></div>
+                <div class="stat-foot">
+                    <span>load <span id="load-avg">—</span></span>
+                    <span><span id="cpu-cores">—</span> CPUs</span>
+                    <span id="cpu-temp">—°C</span>
+                </div>
+            </article>
+
+            <article class="card stat-card">
+                <div class="stat-head">
+                    <span class="stat-label">Memory</span>
+                    <span class="stat-value tone-green skeleton" id="ram-pct">—%</span>
+                </div>
+                <div class="stat-chart"><canvas id="ram-chart" aria-label="Memory usage history" role="img"></canvas></div>
+                <div class="stat-foot">
+                    <span><span id="ram-used">—</span> / <span id="ram-total">—</span></span>
+                    <span>swap <span id="ram-swap">—</span></span>
+                </div>
+            </article>
+
+            <article class="card stat-card">
+                <div class="stat-head">
+                    <span class="stat-label">Disk</span>
+                    <span class="stat-value tone-yellow skeleton" id="disk-pct">—%</span>
+                </div>
+                <div class="stat-chart"><canvas id="disk-chart" aria-label="Disk usage history" role="img"></canvas></div>
+                <div class="stat-foot">
+                    <span><span id="disk-used">—</span> / <span id="disk-total">—</span></span>
+                </div>
+            </article>
+
+            <article class="card stat-card">
+                <div class="stat-head">
+                    <span class="stat-label">Network</span>
+                    <span class="stat-value tone-purple skeleton" id="net-total">—</span>
+                </div>
+                <div class="stat-chart"><canvas id="net-chart" aria-label="Network throughput history" role="img"></canvas></div>
+                <div class="stat-foot">
+                    <span class="up">↑ <span id="net-up">—</span></span>
+                    <span class="down">↓ <span id="net-down">—</span></span>
+                </div>
+            </article>
+        </section>
+
+        <!-- Tabbed content -->
+        <section class="panel">
+            <div class="tabbar" role="tablist" aria-label="Dashboard sections">
+                <button class="tab-btn" role="tab" id="tab-charts-btn" aria-controls="tab-charts" aria-selected="true" tabindex="0" data-tab="charts">Charts <span class="kbd">1</span></button>
+                <button class="tab-btn" role="tab" id="tab-processes-btn" aria-controls="tab-processes" aria-selected="false" tabindex="-1" data-tab="processes">Processes <span class="kbd">2</span></button>
+                <button class="tab-btn" role="tab" id="tab-ports-btn" aria-controls="tab-ports" aria-selected="false" tabindex="-1" data-tab="ports">Ports <span class="kbd">3</span></button>
+                <button class="tab-btn" role="tab" id="tab-services-btn" aria-controls="tab-services" aria-selected="false" tabindex="-1" data-tab="services">Services <span class="kbd">4</span></button>
+                <button class="tab-btn" role="tab" id="tab-sensors-btn" aria-controls="tab-sensors" aria-selected="false" tabindex="-1" data-tab="sensors">Sensors <span class="kbd">5</span></button>
+                <button class="tab-btn" role="tab" id="tab-battery-btn" aria-controls="tab-battery" aria-selected="false" tabindex="-1" data-tab="battery">Battery <span class="kbd">6</span></button>
+                <button class="tab-btn" role="tab" id="tab-disks-btn" aria-controls="tab-disks" aria-selected="false" tabindex="-1" data-tab="disks">Disks <span class="kbd">7</span></button>
+                <button class="tab-btn" role="tab" id="tab-network-btn" aria-controls="tab-network" aria-selected="false" tabindex="-1" data-tab="network">Network <span class="kbd">8</span></button>
+                <button class="tab-btn" role="tab" id="tab-logs-btn" aria-controls="tab-logs" aria-selected="false" tabindex="-1" data-tab="logs">Logs <span class="kbd">9</span></button>
+                <button class="tab-btn" role="tab" id="tab-system-btn" aria-controls="tab-system" aria-selected="false" tabindex="-1" data-tab="system">System <span class="kbd">0</span></button>
+                <button class="tab-btn" role="tab" id="tab-control-btn" aria-controls="tab-control" aria-selected="false" tabindex="-1" data-tab="control">Control</button>
+            </div>
+
+            <!-- Charts -->
+            <div class="tab-panel" id="tab-charts" role="tabpanel" aria-labelledby="tab-charts-btn" tabindex="0">
+                <div class="panel-head">
+                    <div class="panel-title">Interactive history</div>
+                    <div class="toolbar">
+                        <div class="range-group" id="chart-range" role="group" aria-label="Time range">
+                            <button class="range-btn" type="button" data-range="60" aria-pressed="false">1m</button>
+                            <button class="range-btn" type="button" data-range="300" aria-pressed="false">5m</button>
+                            <button class="range-btn" type="button" data-range="900" aria-pressed="true">15m</button>
+                            <button class="range-btn" type="button" data-range="3600" aria-pressed="false">1h</button>
+                            <button class="range-btn" type="button" data-range="21600" aria-pressed="false">6h</button>
+                            <button class="range-btn" type="button" data-range="86400" aria-pressed="false">24h</button>
+                        </div>
+                        <label class="switch" for="core-toggle">
+                            <input type="checkbox" id="core-toggle"> per-core
+                        </label>
+                        <button class="btn btn-sm" type="button" id="export-csv">Export CSV</button>
+                    </div>
+                </div>
+
+                <div class="chart-grid">
+                    <div class="chart-card span-2">
+                        <div class="chart-card-head">
+                            <div class="panel-title">CPU <span class="badge badge-blue mono" id="chart-cpu-now">—</span></div>
+                            <button class="btn btn-sm" type="button" data-export="cpu">PNG</button>
+                        </div>
+                        <div class="chart-box tall"><canvas id="cpu-chart-lg" role="img" aria-label="CPU usage over time"></canvas></div>
+                    </div>
+                    <div class="chart-card span-2">
+                        <div class="chart-card-head">
+                            <div class="panel-title">Memory <span class="badge badge-green mono" id="chart-mem-now">—</span></div>
+                            <button class="btn btn-sm" type="button" data-export="mem">PNG</button>
+                        </div>
+                        <div class="chart-box tall"><canvas id="mem-chart-lg" role="img" aria-label="Memory usage over time"></canvas></div>
+                    </div>
+                    <div class="chart-card span-2">
+                        <div class="chart-card-head">
+                            <div class="panel-title">Network <span class="badge badge-purple mono" id="chart-net-now">—</span></div>
+                            <button class="btn btn-sm" type="button" data-export="net">PNG</button>
+                        </div>
+                        <div class="chart-box"><canvas id="net-chart-lg" role="img" aria-label="Network throughput over time"></canvas></div>
+                    </div>
+                    <div class="chart-card">
+                        <div class="chart-card-head">
+                            <div class="panel-title">CPU temperature</div>
+                            <button class="btn btn-sm" type="button" data-export="temp">PNG</button>
+                        </div>
+                        <div class="chart-box"><canvas id="temp-chart-lg" role="img" aria-label="CPU temperature over time"></canvas></div>
+                    </div>
+                    <div class="chart-card">
+                        <div class="chart-card-head">
+                            <div class="panel-title">Disk usage</div>
+                            <button class="btn btn-sm" type="button" data-export="disk">PNG</button>
+                        </div>
+                        <div class="chart-box"><canvas id="disk-chart-lg" role="img" aria-label="Disk usage over time"></canvas></div>
+                    </div>
+                    <div class="chart-card span-2 hidden" id="core-chart-card">
+                        <div class="chart-card-head">
+                            <div class="panel-title">CPU per core</div>
+                            <button class="btn btn-sm" type="button" data-export="cores">PNG</button>
+                        </div>
+                        <div class="chart-box tall"><canvas id="core-chart-lg" role="img" aria-label="Per-core CPU usage over time"></canvas></div>
+                    </div>
+                </div>
+                <p class="small muted" id="chart-note" style="margin-top:12px">History is collected in this browser while the page is open.</p>
+            </div>
+
+            <!-- Processes -->
+            <div class="tab-panel" id="tab-processes" role="tabpanel" aria-labelledby="tab-processes-btn" tabindex="0" hidden>
+                <div class="panel-head">
+                    <div class="panel-title">Processes <span class="badge badge-muted mono" id="proc-count">—</span></div>
+                    <div class="toolbar">
+                        <input class="input input-search" id="proc-search" type="search" placeholder="Search name, pid, command…" aria-label="Filter processes">
+                        <select class="select" id="proc-user" aria-label="Filter by user">
+                            <option value="">All users</option>
+                        </select>
+                        <input class="input" id="proc-min-cpu" type="number" min="0" max="100" step="1" placeholder="CPU ≥" aria-label="Minimum CPU percent" style="width:86px">
+                        <input class="input" id="proc-min-mem" type="number" min="0" max="100" step="1" placeholder="MEM ≥" aria-label="Minimum memory percent" style="width:86px">
+                        <label class="switch" for="proc-tree">
+                            <input type="checkbox" id="proc-tree"> tree
+                        </label>
+                        <select class="select" id="proc-signal" aria-label="Kill signal">
+                            <option value="TERM" selected>TERM</option>
+                            <option value="KILL">KILL</option>
+                            <option value="INT">INT</option>
+                            <option value="HUP">HUP</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="table-wrap">
+                    <table id="processes-table">
+                        <thead>
+                            <tr>
+                                <th class="sortable mono" data-sort="pid" aria-sort="none">PID <span class="sort-arrow">↕</span></th>
+                                <th class="sortable" data-sort="name" aria-sort="none">Name <span class="sort-arrow">↕</span></th>
+                                <th class="sortable num" data-sort="cpu" aria-sort="descending">CPU% <span class="sort-arrow">↓</span></th>
+                                <th class="sortable num" data-sort="mem" aria-sort="none">MEM% <span class="sort-arrow">↕</span></th>
+                                <th class="sortable num col-mid" data-sort="mem_mb" aria-sort="none">MEM MB <span class="sort-arrow">↕</span></th>
+                                <th class="sortable col-mid" data-sort="user" aria-sort="none">User <span class="sort-arrow">↕</span></th>
+                                <th class="sortable col-low" data-sort="status" aria-sort="none">Status <span class="sort-arrow">↕</span></th>
+                                <th class="col-low">Command</th>
+                                <th class="num">Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody></tbody>
+                    </table>
                 </div>
             </div>
 
-            <!-- RAM -->
-            <div class="card stat-card p-4">
-                <div class="flex items-center justify-between mb-2">
-                    <span class="text-sm text-[var(--text-muted)]">Memory</span>
-                    <span class="text-xl font-mono font-semibold text-[var(--green)]" id="ram-pct">—%</span>
+            <!-- Ports -->
+            <div class="tab-panel" id="tab-ports" role="tabpanel" aria-labelledby="tab-ports-btn" tabindex="0" hidden>
+                <div class="panel-head">
+                    <div class="panel-title">Listening ports <span class="badge badge-muted mono" id="port-count">—</span></div>
+                    <div class="toolbar">
+                        <input class="input input-search" id="port-search" type="search" placeholder="Search port, process, command…" aria-label="Filter ports">
+                        <select class="select" id="port-proto" aria-label="Filter by protocol">
+                            <option value="">All protocols</option>
+                            <option value="tcp">TCP</option>
+                            <option value="udp">UDP</option>
+                        </select>
+                        <select class="select" id="port-state" aria-label="Filter by socket state">
+                            <option value="">All states</option>
+                            <option value="LISTEN">LISTEN</option>
+                            <option value="UNCONN">UNCONN</option>
+                        </select>
+                        <select class="select" id="port-signal" aria-label="Kill signal">
+                            <option value="TERM" selected>TERM</option>
+                            <option value="KILL">KILL</option>
+                        </select>
+                    </div>
                 </div>
-                <div class="chart-container"><canvas id="ram-chart" class="sparkline"></canvas></div>
-                <div class="mt-2 text-xs text-[var(--text-muted)]">
-                    <span class="font-mono" id="ram-used">—</span> / <span class="font-mono" id="ram-total">—</span>
+                <div class="table-wrap">
+                    <table id="ports-table">
+                        <thead>
+                            <tr>
+                                <th class="sortable num mono" data-sort="port" aria-sort="ascending">Port <span class="sort-arrow">↑</span></th>
+                                <th>Service</th>
+                                <th>Proto</th>
+                                <th class="sortable mono col-mid" data-sort="local" aria-sort="none">Address <span class="sort-arrow">↕</span></th>
+                                <th class="sortable mono col-low" data-sort="pid" aria-sort="none">PID <span class="sort-arrow">↕</span></th>
+                                <th class="sortable" data-sort="process" aria-sort="none">Process <span class="sort-arrow">↕</span></th>
+                                <th class="col-low">User</th>
+                                <th class="col-low">Command</th>
+                                <th class="num">Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody></tbody>
+                    </table>
                 </div>
             </div>
 
-            <!-- Disk -->
-            <div class="card stat-card p-4">
-                <div class="flex items-center justify-between mb-2">
-                    <span class="text-sm text-[var(--text-muted)]">Disk</span>
-                    <span class="text-xl font-mono font-semibold text-[var(--yellow)]" id="disk-pct">—%</span>
+            <!-- Services -->
+            <div class="tab-panel" id="tab-services" role="tabpanel" aria-labelledby="tab-services-btn" tabindex="0" hidden>
+                <div class="panel-head">
+                    <div class="panel-title">Services <span class="badge badge-muted mono" id="svc-count">—</span></div>
+                    <div class="toolbar">
+                        <input class="input input-search" id="svc-search" type="search" placeholder="Filter services…" aria-label="Filter services">
+                        <select class="select" id="svc-type" aria-label="Filter by service type">
+                            <option value="">All types</option>
+                            <option value="systemd">systemd</option>
+                            <option value="docker">docker</option>
+                        </select>
+                    </div>
                 </div>
-                <div class="chart-container"><canvas id="disk-chart" class="sparkline"></canvas></div>
-                <div class="mt-2 text-xs text-[var(--text-muted)]">
-                    <span class="font-mono" id="disk-used">—</span> / <span class="font-mono" id="disk-total">—</span>
+                <div class="table-wrap">
+                    <table id="services-table">
+                        <thead>
+                            <tr>
+                                <th class="sortable" data-sort="name" aria-sort="ascending">Name <span class="sort-arrow">↑</span></th>
+                                <th>Type</th>
+                                <th class="sortable" data-sort="status" aria-sort="none">Status <span class="sort-arrow">↕</span></th>
+                                <th class="col-low">Description</th>
+                                <th class="num">Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody></tbody>
+                    </table>
+                </div>
+            </div>
+
+            <!-- Sensors -->
+            <div class="tab-panel" id="tab-sensors" role="tabpanel" aria-labelledby="tab-sensors-btn" tabindex="0" hidden>
+                <div class="section-stack">
+                    <div>
+                        <div class="panel-head">
+                            <div class="panel-title">Thermals <span class="badge badge-muted mono" id="sensor-count">—</span></div>
+                            <span class="small muted">warnings above 80 °C</span>
+                        </div>
+                        <div class="tile-grid" id="sensor-grid"></div>
+                    </div>
+                    <div>
+                        <div class="section-title">Fans</div>
+                        <div class="table-wrap">
+                            <table id="fans-table">
+                                <thead><tr><th>Sensor</th><th class="num">RPM</th><th>Status</th></tr></thead>
+                                <tbody></tbody>
+                            </table>
+                        </div>
+                    </div>
+                    <div>
+                        <div class="section-title">GPUs</div>
+                        <div class="tile-grid" id="gpu-grid"></div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Battery -->
+            <div class="tab-panel" id="tab-battery" role="tabpanel" aria-labelledby="tab-battery-btn" tabindex="0" hidden>
+                <div class="section-stack">
+                    <div id="battery-hero" class="battery-hero">
+                        <div class="battery-ring" id="battery-ring">
+                            <div class="battery-ring-inner">
+                                <div class="pct" id="battery-pct">—%</div>
+                                <div class="status" id="battery-status">—</div>
+                            </div>
+                        </div>
+                        <div class="info-grid">
+                            <div class="info-item"><span class="info-label">Time remaining</span><span class="info-value" id="battery-time">—</span></div>
+                            <div class="info-item"><span class="info-label">Power draw</span><span class="info-value" id="battery-power">—</span></div>
+                            <div class="info-item"><span class="info-label">Health</span><span class="info-value" id="battery-health">—</span></div>
+                            <div class="info-item"><span class="info-label">Cycles</span><span class="info-value" id="battery-cycles">—</span></div>
+                            <div class="info-item"><span class="info-label">Voltage</span><span class="info-value" id="battery-voltage">—</span></div>
+                            <div class="info-item"><span class="info-label">Energy</span><span class="info-value" id="battery-energy">—</span></div>
+                            <div class="info-item"><span class="info-label">Design capacity</span><span class="info-value" id="battery-design">—</span></div>
+                            <div class="info-item"><span class="info-label">AC adapter</span><span class="info-value" id="battery-ac">—</span></div>
+                        </div>
+                    </div>
+
+                    <div class="card" id="battery-empty">
+                        <div class="empty">
+                            <span class="empty-icon" aria-hidden="true">🔋</span>
+                            <span>No battery detected — this looks like a desktop or VM.</span>
+                        </div>
+                    </div>
+
+                    <div class="chart-card" id="battery-chart-card">
+                        <div class="chart-card-head">
+                            <div class="panel-title">Charge history</div>
+                        </div>
+                        <div class="chart-box"><canvas id="battery-chart" role="img" aria-label="Battery charge over time"></canvas></div>
+                    </div>
+
+                    <div class="card" id="battery-tuning">
+                        <div class="section-title">Power tuning</div>
+                        <div class="info-grid">
+                            <div class="field">
+                                <label for="battery-profile">Platform profile</label>
+                                <select class="select" id="battery-profile"><option value="">not available</option></select>
+                            </div>
+                            <div class="field">
+                                <label for="battery-governor">CPU governor</label>
+                                <select class="select" id="battery-governor"><option value="">not available</option></select>
+                            </div>
+                        </div>
+                        <p class="small muted" style="margin-top:12px" id="battery-note">Changes may require elevated permissions.</p>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Disks -->
+            <div class="tab-panel" id="tab-disks" role="tabpanel" aria-labelledby="tab-disks-btn" tabindex="0" hidden>
+                <div class="panel-head">
+                    <div class="panel-title">Filesystems <span class="badge badge-muted mono" id="disk-count">—</span></div>
+                    <span class="small muted">I/O sampled every 30s</span>
+                </div>
+                <div class="table-wrap">
+                    <table id="disks-table">
+                        <thead>
+                            <tr>
+                                <th>Mount</th>
+                                <th class="col-mid">Device</th>
+                                <th class="col-mid">FS</th>
+                                <th class="num">Used</th>
+                                <th class="num col-low">Total</th>
+                                <th>Usage</th>
+                                <th class="num col-mid">Read</th>
+                                <th class="num col-mid">Write</th>
+                                <th class="num col-low">Inodes</th>
+                                <th class="col-low">Flags</th>
+                            </tr>
+                        </thead>
+                        <tbody></tbody>
+                    </table>
                 </div>
             </div>
 
             <!-- Network -->
-            <div class="card stat-card p-4">
-                <div class="flex items-center justify-between mb-2">
-                    <span class="text-sm text-[var(--text-muted)]">Network</span>
-                    <span class="text-xs font-mono text-[var(--purple)]" id="net-total">—</span>
-                </div>
-                <div class="chart-container"><canvas id="net-chart" class="sparkline"></canvas></div>
-                <div class="mt-2 flex gap-4 text-xs">
-                    <span class="text-[var(--green)] font-mono">↑ <span id="net-up">—</span></span>
-                    <span class="text-[var(--red)] font-mono">↓ <span id="net-down">—</span></span>
-                </div>
-            </div>
-        </div>
-
-        <!-- Tabs -->
-        <div class="card">
-            <div class="border-b border-[var(--border)] flex gap-2 p-2 overflow-x-auto" role="tablist">
-                <button class="tab-btn active" role="tab" data-tab="ports" onclick="switchTab('ports')">Ports</button>
-                <button class="tab-btn" role="tab" data-tab="processes" onclick="switchTab('processes')">Processes</button>
-                <button class="tab-btn" role="tab" data-tab="services" onclick="switchTab('services')">Services</button>
-                <button class="tab-btn" role="tab" data-tab="control" onclick="switchTab('control')">Control</button>
-            </div>
-
-            <!-- Ports Tab -->
-            <div class="p-4 overflow-x-auto" id="tab-ports" role="tabpanel">
-                <div class="flex items-center justify-between mb-3">
-                    <h3 class="font-semibold">Listening Ports</h3>
-                    <input type="text" id="port-filter" placeholder="Filter ports..." class="px-3 py-1.5 text-sm bg-[var(--bg)] border border-[var(--border)] rounded w-64 focus:outline-none focus:border-[var(--accent)]">
-                </div>
-                <table id="ports-table">
-                    <thead>
-                        <tr>
-                            <th>Port</th><th>Proto</th><th>PID</th><th>Process</th><th>User</th><th>Command</th>
-                        </tr>
-                    </thead>
-                    <tbody></tbody>
-                </table>
-            </div>
-
-            <!-- Processes Tab -->
-            <div class="p-4 overflow-x-auto hidden" id="tab-processes" role="tabpanel">
-                <div class="flex items-center justify-between mb-3">
-                    <h3 class="font-semibold">Top Processes</h3>
-                    <input type="text" id="proc-filter" placeholder="Filter processes..." class="px-3 py-1.5 text-sm bg-[var(--bg)] border border-[var(--border)] rounded w-64 focus:outline-none focus:border-[var(--accent)]">
-                </div>
-                <table id="processes-table">
-                    <thead>
-                        <tr>
-                            <th>PID</th><th>Name</th><th>CPU%</th><th>MEM%</th><th>MEM (MB)</th><th>User</th><th>Status</th><th>Command</th>
-                        </tr>
-                    </thead>
-                    <tbody></tbody>
-                </table>
-            </div>
-
-            <!-- Services Tab -->
-            <div class="p-4 hidden" id="tab-services" role="tabpanel">
-                <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <div class="tab-panel" id="tab-network" role="tabpanel" aria-labelledby="tab-network-btn" tabindex="0" hidden>
+                <div class="section-stack">
                     <div>
-                        <h3 class="font-semibold mb-3 flex items-center gap-2">systemd Services <span class="text-xs text-[var(--text-muted)]" id="svc-systemd-count">—</span></h3>
-                        <table id="services-systemd-table">
-                            <thead>
-                                <tr><th>Name</th><th>Status</th><th>Description</th></tr>
-                            </thead>
-                            <tbody></tbody>
-                        </table>
+                        <div class="section-title">Interfaces</div>
+                        <div class="tile-grid" id="iface-grid"></div>
                     </div>
                     <div>
-                        <h3 class="font-semibold mb-3 flex items-center gap-2">Docker Containers <span class="text-xs text-[var(--text-muted)]" id="svc-docker-count">—</span></h3>
-                        <table id="services-docker-table">
-                            <thead>
-                                <tr><th>Name</th><th>Status</th><th>Ports</th></tr>
-                            </thead>
-                            <tbody></tbody>
-                        </table>
+                        <div class="panel-head">
+                            <div class="panel-title">Connections <span class="badge badge-muted mono" id="conn-count">—</span></div>
+                            <div class="toolbar">
+                                <input class="input input-search" id="conn-search" type="search" placeholder="Filter connections…" aria-label="Filter connections">
+                                <select class="select" id="conn-state" aria-label="Filter by connection state">
+                                    <option value="">All states</option>
+                                    <option value="ESTABLISHED">ESTABLISHED</option>
+                                    <option value="TIME_WAIT">TIME_WAIT</option>
+                                    <option value="CLOSE_WAIT">CLOSE_WAIT</option>
+                                    <option value="SYN_SENT">SYN_SENT</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div class="table-wrap">
+                            <table id="conn-table">
+                                <thead>
+                                    <tr>
+                                        <th>Proto</th>
+                                        <th class="mono">Local</th>
+                                        <th class="mono">Remote</th>
+                                        <th>State</th>
+                                        <th class="mono col-mid">PID</th>
+                                        <th class="col-mid">Process</th>
+                                    </tr>
+                                </thead>
+                                <tbody></tbody>
+                            </table>
+                        </div>
                     </div>
                 </div>
             </div>
-        </div>
 
-        <!-- Control Tab -->
-        <div class="p-4 hidden" id="tab-control" role="tabpanel">
-            <h3 class="font-semibold mb-4">Laptop Control Panel</h3>
-            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3" id="control-grid">
-                <!-- Display -->
-                <div class="card p-4 text-center">
-                    <div class="text-4xl mb-2">🖥️</div>
-                    <div class="font-semibold mb-2">Display</div>
-                    <div class="flex gap-2 mb-2">
-                        <button class="ctrl-btn flex-1 py-2 rounded bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)]" data-action="display_off">Off</button>
-                        <button class="ctrl-btn flex-1 py-2 rounded bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)]" data-action="display_on">On</button>
-                    </div>
-                    <button class="ctrl-btn w-full py-2 rounded bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)]" data-action="display_status">Status</button>
-                    <div id="display-status" class="mt-2 text-xs text-[var(--text-muted)] font-mono hidden"></div>
-                </div>
-
-                <!-- Volume -->
-                <div class="card p-4">
-                    <div class="text-4xl mb-2">🔊</div>
-                    <div class="font-semibold mb-2">Volume</div>
-                    <div class="flex gap-2 mb-2">
-                        <button class="ctrl-btn flex-1 py-2 rounded bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)]" data-action="volume_down" data-value="5%">−</button>
-                        <button class="ctrl-btn flex-1 py-2 rounded bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)]" data-action="mute_toggle">Mute</button>
-                        <button class="ctrl-btn flex-1 py-2 rounded bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)]" data-action="volume_up" data-value="5%">+</button>
-                    </div>
-                    <div class="flex gap-2">
-                        <button class="ctrl-btn flex-1 py-2 rounded bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)]" data-action="volume_set" data-value="25%">25%</button>
-                        <button class="ctrl-btn flex-1 py-2 rounded bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)]" data-action="volume_set" data-value="50%">50%</button>
-                        <button class="ctrl-btn flex-1 py-2 rounded bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)]" data-action="volume_set" data-value="75%">75%</button>
-                        <button class="ctrl-btn flex-1 py-2 rounded bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)]" data-action="volume_set" data-value="100%">100%</button>
+            <!-- Logs -->
+            <div class="tab-panel" id="tab-logs" role="tabpanel" aria-labelledby="tab-logs-btn" tabindex="0" hidden>
+                <div class="panel-head log-toolbar">
+                    <div class="panel-title">Logs <span class="badge badge-muted mono" id="log-meta">—</span></div>
+                    <div class="toolbar">
+                        <select class="select" id="log-source" aria-label="Log source">
+                            <option value="journal">journalctl</option>
+                            <option value="kernel">dmesg</option>
+                        </select>
+                        <input class="input" id="log-unit" type="text" placeholder="unit (optional)" aria-label="Filter by systemd unit" style="width:150px">
+                        <select class="select" id="log-priority" aria-label="Priority">
+                            <option value="">All priorities</option>
+                            <option value="3">err</option>
+                            <option value="4">warning</option>
+                            <option value="5">notice</option>
+                            <option value="6">info</option>
+                            <option value="7">debug</option>
+                        </select>
+                        <select class="select" id="log-lines" aria-label="Number of lines">
+                            <option value="100">100</option>
+                            <option value="200" selected>200</option>
+                            <option value="500">500</option>
+                            <option value="1000">1000</option>
+                        </select>
+                        <label class="switch" for="log-auto"><input type="checkbox" id="log-auto"> auto</label>
+                        <button class="btn btn-sm" id="log-refresh" type="button">Refresh</button>
+                        <button class="btn btn-sm" id="log-export" type="button">Export</button>
                     </div>
                 </div>
-
-                <!-- Brightness -->
-                <div class="card p-4">
-                    <div class="text-4xl mb-2">☀️</div>
-                    <div class="font-semibold mb-2">Brightness</div>
-                    <div class="flex gap-2 mb-2">
-                        <button class="ctrl-btn flex-1 py-2 rounded bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)]" data-action="brightness_down" data-value="10%">−</button>
-                        <button class="ctrl-btn flex-1 py-2 rounded bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)]" data-action="brightness_set" data-value="50%">Set</button>
-                        <button class="ctrl-btn flex-1 py-2 rounded bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)]" data-action="brightness_up" data-value="10%">+</button>
-                    </div>
-                    <div class="flex gap-2">
-                        <button class="ctrl-btn flex-1 py-2 rounded bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)]" data-action="brightness_set" data-value="10%">10%</button>
-                        <button class="ctrl-btn flex-1 py-2 rounded bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)]" data-action="brightness_set" data-value="30%">30%</button>
-                        <button class="ctrl-btn flex-1 py-2 rounded bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)]" data-action="brightness_set" data-value="70%">70%</button>
-                        <button class="ctrl-btn flex-1 py-2 rounded bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)]" data-action="brightness_set" data-value="100%">100%</button>
-                    </div>
+                <div class="toolbar" style="margin-bottom:12px">
+                    <input class="input input-search" id="log-search" type="search" placeholder="Search logs…" aria-label="Search logs">
+                    <label class="switch" for="log-autoscroll"><input type="checkbox" id="log-autoscroll" checked> auto-scroll</label>
                 </div>
+                <pre class="log-output" id="log-output" aria-label="Log output" tabindex="0">Loading…</pre>
+            </div>
 
-                <!-- Keyboard Backlight -->
-                <div class="card p-4">
-                    <div class="text-4xl mb-2">⌨️</div>
-                    <div class="font-semibold mb-2">KBD Light</div>
-                    <div class="flex gap-2">
-                        <button class="ctrl-btn flex-1 py-2 rounded bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)]" data-action="keyboard_backlight_down">−</button>
-                        <button class="ctrl-btn flex-1 py-2 rounded bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)]" data-action="keyboard_backlight_up">+</button>
+            <!-- System -->
+            <div class="tab-panel" id="tab-system" role="tabpanel" aria-labelledby="tab-system-btn" tabindex="0" hidden>
+                <div class="section-stack">
+                    <div>
+                        <div class="section-title">Hardware &amp; kernel</div>
+                        <div class="info-grid" id="system-info"></div>
                     </div>
-                </div>
-
-                <!-- Media -->
-                <div class="card p-4">
-                    <div class="text-4xl mb-2">▶️</div>
-                    <div class="font-semibold mb-2">Media</div>
-                    <div class="flex gap-2">
-                        <button class="ctrl-btn flex-1 py-2 rounded bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)]" data-action="media_prev">⏮</button>
-                        <button class="ctrl-btn flex-1 py-2 rounded bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)]" data-action="media_play_pause">⏯</button>
-                        <button class="ctrl-btn flex-1 py-2 rounded bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)]" data-action="media_next">⏭</button>
+                    <div>
+                        <div class="section-title">Kernel command line</div>
+                        <div class="log-output" id="sys-cmdline" style="max-height:120px">—</div>
                     </div>
-                </div>
-
-                <!-- Mic -->
-                <div class="card p-4">
-                    <div class="text-4xl mb-2">🎤</div>
-                    <div class="font-semibold mb-2">Microphone</div>
-                    <button class="ctrl-btn w-full py-2 rounded bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)]" data-action="mic_mute_toggle">Mute/Unmute</button>
-                </div>
-
-                <!-- Bluetooth -->
-                <div class="card p-4">
-                    <div class="text-4xl mb-2">🔵</div>
-                    <div class="font-semibold mb-2">Bluetooth</div>
-                    <button class="ctrl-btn w-full py-2 rounded bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)]" data-action="bluetooth_toggle">Toggle</button>
-                </div>
-
-                <!-- Power -->
-                <div class="card p-4 border-l-4 border-[var(--red)]">
-                    <div class="text-4xl mb-2">🔒</div>
-                    <div class="font-semibold mb-2">Session</div>
-                    <div class="flex gap-2">
-                        <button class="ctrl-btn flex-1 py-2 rounded bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--red)]" data-action="lock">Lock</button>
-                        <button class="ctrl-btn flex-1 py-2 rounded bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--yellow)]" data-action="sleep">Sleep</button>
+                    <div>
+                        <div class="panel-head">
+                            <div class="panel-title">Loaded modules <span class="badge badge-muted mono" id="module-count">—</span></div>
+                            <input class="input input-search" id="module-search" type="search" placeholder="Filter modules…" aria-label="Filter kernel modules">
+                        </div>
+                        <div class="table-wrap" style="max-height:360px; overflow-y:auto">
+                            <table id="modules-table">
+                                <thead><tr><th>Module</th><th class="num">Size</th><th class="num">Used by</th></tr></thead>
+                                <tbody></tbody>
+                            </table>
+                        </div>
                     </div>
-                    <button class="ctrl-btn w-full py-2 mt-2 rounded bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--red)]" data-action="hibernate">Hibernate</button>
+                    <div>
+                        <div class="section-title">Environment</div>
+                        <div class="table-wrap">
+                            <table id="env-table">
+                                <thead><tr><th>Key</th><th>Value</th></tr></thead>
+                                <tbody></tbody>
+                            </table>
+                        </div>
+                    </div>
                 </div>
             </div>
 
-            <!-- Status Toast -->
-            <div id="ctrl-toast" class="fixed bottom-4 right-4 hidden z-50 px-4 py-3 rounded border transition-all duration-300"></div>
-        </div>
+            <!-- Control -->
+            <div class="tab-panel" id="tab-control" role="tabpanel" aria-labelledby="tab-control-btn" tabindex="0" hidden>
+                <div class="panel-head">
+                    <div class="panel-title">Laptop control panel</div>
+                    <span class="small muted">Actions use local system tools</span>
+                </div>
+                <div class="tile-grid" id="control-grid">
+                    <div class="card">
+                        <div class="tile-head"><span class="tile-value">🖥️</span><span class="tile-label">Display</span></div>
+                        <div class="flex">
+                            <button class="btn grow ctrl-btn" type="button" data-action="display_off">Off</button>
+                            <button class="btn grow ctrl-btn" type="button" data-action="display_on">On</button>
+                        </div>
+                        <button class="btn ctrl-btn" type="button" data-action="display_status">Status</button>
+                        <div id="display-status" class="tile-sub hidden"></div>
+                    </div>
 
-        <!-- System Info Footer -->
-        <div class="card p-4 text-sm text-[var(--text-muted)]">
-            <div class="grid grid-cols-2 md:grid-cols-4 gap-4 font-mono" id="system-info">
-                <div><span>Kernel:</span> <span id="sys-kernel">—</span></div>
-                <div><span>Distro:</span> <span id="sys-distro">—</span></div>
-                <div><span>Arch:</span> <span id="sys-arch">—</span></div>
-                <div><span>CPU:</span> <span id="sys-cpu">—</span></div>
+                    <div class="card">
+                        <div class="tile-head"><span class="tile-value">🔊</span><span class="tile-label">Volume</span></div>
+                        <div class="flex">
+                            <button class="btn grow ctrl-btn" type="button" data-action="volume_down" data-value="5%">−</button>
+                            <button class="btn grow ctrl-btn" type="button" data-action="mute_toggle">Mute</button>
+                            <button class="btn grow ctrl-btn" type="button" data-action="volume_up" data-value="5%">+</button>
+                        </div>
+                        <div class="flex">
+                            <button class="btn grow ctrl-btn" type="button" data-action="volume_set" data-value="25%">25%</button>
+                            <button class="btn grow ctrl-btn" type="button" data-action="volume_set" data-value="50%">50%</button>
+                            <button class="btn grow ctrl-btn" type="button" data-action="volume_set" data-value="75%">75%</button>
+                        </div>
+                    </div>
+
+                    <div class="card">
+                        <div class="tile-head"><span class="tile-value">☀️</span><span class="tile-label">Brightness</span></div>
+                        <div class="flex">
+                            <button class="btn grow ctrl-btn" type="button" data-action="brightness_down" data-value="10%">−</button>
+                            <button class="btn grow ctrl-btn" type="button" data-action="brightness_set" data-value="50%">50%</button>
+                            <button class="btn grow ctrl-btn" type="button" data-action="brightness_up" data-value="10%">+</button>
+                        </div>
+                        <div class="flex">
+                            <button class="btn grow ctrl-btn" type="button" data-action="brightness_set" data-value="10%">10%</button>
+                            <button class="btn grow ctrl-btn" type="button" data-action="brightness_set" data-value="30%">30%</button>
+                            <button class="btn grow ctrl-btn" type="button" data-action="brightness_set" data-value="100%">100%</button>
+                        </div>
+                    </div>
+
+                    <div class="card">
+                        <div class="tile-head"><span class="tile-value">⌨️</span><span class="tile-label">Keyboard light</span></div>
+                        <div class="flex">
+                            <button class="btn grow ctrl-btn" type="button" data-action="keyboard_backlight_down">−</button>
+                            <button class="btn grow ctrl-btn" type="button" data-action="keyboard_backlight_up">+</button>
+                        </div>
+                    </div>
+
+                    <div class="card">
+                        <div class="tile-head"><span class="tile-value">▶️</span><span class="tile-label">Media</span></div>
+                        <div class="flex">
+                            <button class="btn grow ctrl-btn" type="button" data-action="media_prev">⏮</button>
+                            <button class="btn grow ctrl-btn" type="button" data-action="media_play_pause">⏯</button>
+                            <button class="btn grow ctrl-btn" type="button" data-action="media_next">⏭</button>
+                        </div>
+                    </div>
+
+                    <div class="card">
+                        <div class="tile-head"><span class="tile-value">🎤</span><span class="tile-label">Microphone</span></div>
+                        <button class="btn ctrl-btn" type="button" data-action="mic_mute_toggle">Mute / unmute</button>
+                    </div>
+
+                    <div class="card">
+                        <div class="tile-head"><span class="tile-value">🔵</span><span class="tile-label">Bluetooth</span></div>
+                        <button class="btn ctrl-btn" type="button" data-action="bluetooth_toggle">Toggle</button>
+                    </div>
+
+                    <div class="card">
+                        <div class="tile-head"><span class="tile-value">🔒</span><span class="tile-label">Session</span></div>
+                        <div class="flex">
+                            <button class="btn grow ctrl-btn" type="button" data-action="lock">Lock</button>
+                            <button class="btn grow ctrl-btn" type="button" data-action="sleep">Sleep</button>
+                        </div>
+                        <button class="btn ctrl-btn" type="button" data-action="hibernate">Hibernate</button>
+                    </div>
+                </div>
             </div>
-        </div>
+        </section>
+
+        <footer class="small muted" style="display:flex;flex-wrap:wrap;gap:16px;justify-content:space-between">
+            <span>Local-only dashboard · <a href="/api/docs">API docs</a> · <a href="/metrics">Metrics</a></span>
+            <span id="footer-version">—</span>
+        </footer>
     </main>
+
+    <!-- Toasts -->
+    <div class="toast-stack" id="toast-stack" aria-live="polite" aria-atomic="false"></div>
+
+    <!-- Settings modal -->
+    <div class="modal-backdrop" id="settings-modal" hidden>
+        <div class="modal" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+            <div class="modal-head">
+                <span class="modal-title" id="settings-title">Settings</span>
+                <button class="icon-btn" type="button" data-close-modal="settings-modal" aria-label="Close settings">✕</button>
+            </div>
+            <div class="modal-body">
+                <div class="info-grid">
+                    <div class="field">
+                        <label for="settings-theme">Theme</label>
+                        <select class="select" id="settings-theme">
+                            <option value="auto">Auto (system)</option>
+                            <option value="dark">Dark</option>
+                            <option value="light">Light</option>
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label for="settings-width">Layout width</label>
+                        <select class="select" id="settings-width">
+                            <option value="compact">Compact</option>
+                            <option value="wide">Wide</option>
+                            <option value="full">Full</option>
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label for="settings-retention">History buffer</label>
+                        <select class="select" id="settings-retention">
+                            <option value="3600">1 hour</option>
+                            <option value="21600">6 hours</option>
+                            <option value="43200">12 hours</option>
+                            <option value="86400">24 hours</option>
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label class="switch" for="settings-contrast">
+                            <input type="checkbox" id="settings-contrast"> High contrast
+                        </label>
+                    </div>
+                </div>
+
+                <div class="divider"></div>
+
+                <div>
+                    <div class="panel-head" style="margin-bottom:8px">
+                        <div class="panel-title">Threshold alerts</div>
+                        <label class="switch"><input type="checkbox" id="settings-alerts"> enabled</label>
+                    </div>
+                    <div class="info-grid">
+                        <div class="field-row">
+                            <label for="settings-cpu">CPU %</label>
+                            <input class="input" type="number" id="settings-cpu" min="10" max="100" step="1" value="90">
+                        </div>
+                        <div class="field-row">
+                            <label for="settings-mem">Memory %</label>
+                            <input class="input" type="number" id="settings-mem" min="10" max="100" step="1" value="85">
+                        </div>
+                        <div class="field-row">
+                            <label for="settings-disk">Disk %</label>
+                            <input class="input" type="number" id="settings-disk" min="10" max="100" step="1" value="90">
+                        </div>
+                        <div class="field-row">
+                            <label for="settings-temp">Temperature °C</label>
+                            <input class="input" type="number" id="settings-temp" min="40" max="110" step="1" value="80">
+                        </div>
+                    </div>
+                    <div class="flex" style="margin-top:12px">
+                        <button class="btn btn-sm" type="button" id="enable-notifications">Enable browser notifications</button>
+                        <span class="small muted" id="notification-state">—</span>
+                    </div>
+                </div>
+
+                <div class="divider"></div>
+
+                <div class="toolbar">
+                    <button class="btn btn-sm" type="button" id="export-config">Export config</button>
+                    <button class="btn btn-sm" type="button" id="import-config">Import config</button>
+                    <input type="file" id="import-file" accept="application/json" hidden>
+                    <button class="btn btn-sm" type="button" id="clear-alerts">Clear alert history</button>
+                    <button class="btn btn-sm btn-danger" type="button" id="reset-settings">Reset all settings</button>
+                </div>
+            </div>
+            <div class="modal-foot">
+                <button class="btn btn-primary" type="button" data-close-modal="settings-modal">Done</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Command palette -->
+    <div class="modal-backdrop palette-backdrop" id="palette-modal" hidden>
+        <div class="modal palette" role="dialog" aria-modal="true" aria-label="Command palette">
+            <input class="palette-search" id="palette-input" type="text" placeholder="Type a command or tab name…" autocomplete="off" aria-controls="palette-list" aria-activedescendant="">
+            <div class="palette-list" id="palette-list" role="listbox" aria-label="Commands"></div>
+        </div>
+    </div>
+
+    <!-- Generic confirm -->
+    <div class="modal-backdrop" id="confirm-modal" hidden>
+        <div class="modal" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-message">
+            <div class="modal-head">
+                <span class="modal-title" id="confirm-title">Confirm</span>
+                <button class="icon-btn" type="button" data-close-modal="confirm-modal" aria-label="Cancel">✕</button>
+            </div>
+            <div class="modal-body">
+                <p id="confirm-message">Are you sure?</p>
+            </div>
+            <div class="modal-foot">
+                <button class="btn" type="button" data-close-modal="confirm-modal">Cancel</button>
+                <button class="btn btn-danger" type="button" id="confirm-ok">Confirm</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Alerts -->
+    <div class="modal-backdrop" id="alerts-modal" hidden>
+        <div class="modal" role="dialog" aria-modal="true" aria-labelledby="alerts-title">
+            <div class="modal-head">
+                <span class="modal-title" id="alerts-title">Alert history</span>
+                <button class="icon-btn" type="button" data-close-modal="alerts-modal" aria-label="Close alerts">✕</button>
+            </div>
+            <div class="modal-body">
+                <div class="alert-list" id="alerts-list"></div>
+            </div>
+            <div class="modal-foot">
+                <button class="btn" type="button" id="clear-alerts-modal">Clear</button>
+                <button class="btn btn-primary" type="button" data-close-modal="alerts-modal">Close</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Service logs -->
+    <div class="modal-backdrop" id="logs-modal" hidden>
+        <div class="modal wide" role="dialog" aria-modal="true" aria-labelledby="logs-title">
+            <div class="modal-head">
+                <span class="modal-title" id="logs-title">Logs</span>
+                <button class="icon-btn" type="button" data-close-modal="logs-modal" aria-label="Close logs">✕</button>
+            </div>
+            <div class="modal-body">
+                <pre class="log-output" id="service-logs-output" style="max-height:60vh">Loading…</pre>
+            </div>
+        </div>
+    </div>
+
+    <!-- Keyboard help -->
+    <div class="modal-backdrop" id="help-modal" hidden>
+        <div class="modal" role="dialog" aria-modal="true" aria-labelledby="help-title">
+            <div class="modal-head">
+                <span class="modal-title" id="help-title">Keyboard shortcuts</span>
+                <button class="icon-btn" type="button" data-close-modal="help-modal" aria-label="Close help">✕</button>
+            </div>
+            <div class="modal-body">
+                <dl class="help-grid">
+                    <dt>Command palette</dt><dd><span class="kbd-key">Ctrl</span> <span class="kbd-key">K</span></dd>
+                    <dt>Switch tabs</dt><dd><span class="kbd-key">1</span>–<span class="kbd-key">9</span>, <span class="kbd-key">0</span></dd>
+                    <dt>Toggle theme</dt><dd><span class="kbd-key">T</span></dd>
+                    <dt>Settings</dt><dd><span class="kbd-key">S</span></dd>
+                    <dt>Refresh current view</dt><dd><span class="kbd-key">R</span></dd>
+                    <dt>Export chart PNG</dt><dd><span class="kbd-key">E</span></dd>
+                    <dt>This help</dt><dd><span class="kbd-key">?</span></dd>
+                    <dt>Close dialog</dt><dd><span class="kbd-key">Esc</span></dd>
+                </dl>
+            </div>
+            <div class="modal-foot">
+                <button class="btn btn-primary" type="button" data-close-modal="help-modal">Close</button>
+            </div>
+        </div>
+    </div>
 </body>
 </html>

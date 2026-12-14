@@ -1,8 +1,10 @@
 # Laptop System Dashboard (Rust)
 
-A real-time, local-only system monitoring dashboard for Linux. Built with **Axum**, **sysinfo**, and **tokio** — single binary, zero dependencies at runtime.
+A real-time, local-only system monitoring dashboard for Linux. Built with
+**Axum**, **sysinfo**, and **tokio** — one binary, no frontend build step, no
+runtime services.
 
-![Dashboard Screenshot](docs/screenshot.png)
+![Dashboard Screenshot](screenshot.png)
 
 ---
 
@@ -10,62 +12,73 @@ A real-time, local-only system monitoring dashboard for Linux. Built with **Axum
 
 | Category | Details |
 |----------|---------|
-| **Ports** | All listening TCP/UDP ports from `/proc/net/{tcp,udp}` with process enrichment |
-| **Resources** | CPU (per-core), RAM, Disk, Network I/O (MB/s), Load average, Temperatures |
-| **Processes** | Top 50 by CPU+MEM, searchable, with PID, user, command, status |
-| **Services** | Active systemd units + Docker containers (name, status, ports) |
-| **System Info** | Hostname, kernel, distro, arch, uptime, CPU cores, total RAM |
-| **Real-time** | WebSocket push every 5s (resources), 10s (processes), 15s (ports), 30s (services) |
-| **Security** | Binds to `127.0.0.1:8080` only — no auth, no TLS, no external exposure |
+| **Overview** | CPU / RAM / disk / network cards with live sparklines, load average, temperatures |
+| **Charts** | Interactive Chart.js charts (CPU per-core, memory stack, network stack, temperature, disk, battery), 1m–24h range, PNG/CSV export |
+| **Processes** | Top 100 by CPU+memory, sortable, tree view, user/CPU/memory filters, kill with signal choice |
+| **Ports** | Listening TCP/UDP sockets with PID, process, user, command, `/etc/services` names, state filters, kill-on-port |
+| **Services** | systemd units + Docker containers; start/stop/restart/reload/enable/disable, journal/log viewer |
+| **Sensors** | CPU/board temperatures, fan RPM, GPU utilization/temperature via `nvidia-smi` or hwmon (`amdgpu`/`i915`/`nouveau`) |
+| **Battery** | Charge, health, cycles, power draw, time remaining, history chart, platform profile + governor switching |
+| **Disks** | Per-mount usage, inode usage, mount options, read/write MB/s and IOPS |
+| **Network** | Per-interface addresses/MAC/MTU/link speed, TX/RX rates, TCP connection table, bandwidth history |
+| **Logs** | journalctl, dmesg, docker logs; unit/priority/line filters, search highlighting, auto-scroll, export |
+| **System** | DMI hardware summary, kernel cmdline, modules, filtered environment, package count |
+| **Control** | Display, volume, brightness, media, mic, Bluetooth, keyboard backlight, lock/sleep/hibernate, power profile |
+| **UX** | Dark/light/auto themes, compact/wide/full widths, high contrast, reduced motion, keyboard shortcuts, command palette, threshold alerts, responsive mobile layout |
+| **Security** | Binds `127.0.0.1:8080`; CSRF header + allowlists on all mutating endpoints |
 
 ---
 
 ## Quick Start
 
 ```bash
-# Build (requires Rust 1.70+)
+# Build (Rust 1.70+)
 cargo build --release
 
 # Run
 ./target/release/laptop-dashboard
 
-# Open browser
-# http://127.0.0.1:8080
+# Open http://127.0.0.1:8080
 ```
 
-Or use the convenience script:
-```bash
-./run.sh
-```
+Or use `./run.sh`.
 
 ---
 
 ## Architecture
 
 ```
-┌─────────────────────────────────────────────────────────────┐
-│                      Axum HTTP Server                        │
-│  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐       │
-│  │ REST /api/*  │  │  WebSocket   │  │ Static Files │       │
-│  │ (initial)    │◄─┤   /ws        │  │  (SPA)       │       │
-│  └──────┬───────┘  └──────┬───────┘  └──────────────┘       │
-│         │                 │                                    │
-│         ▼                 ▼                                    │
-│  ┌──────────────────────────────────────────────┐             │
-│  │           AppState (Arc<Mutex<...>>)          │             │
-│  │  ┌─────────┐ ┌───────┐ ┌─────────┐ ┌───────┐ │             │
-│  │  │ System  │ │Disks  │ │Networks │ │Counters│ │             │
-│  │  └─────────┘ └───────┘ └─────────┘ └───────┘ │             │
-│  └──────────────────────┬───────────────────────┘             │
-│                         │                                      │
-│         ┌───────────────┼───────────────┐                      │
-│         ▼               ▼               ▼                      │
-│  ┌──────────┐    ┌────────────┐ ┌────────────┐                │
-│  │ sysinfo  │    │ /proc/net  │ │ systemctl  │                │
-│  │ (CPU/MEM)│    │ (ports)    │ │ docker ps  │                │
-│  └──────────┘    └────────────┘ └────────────┘                │
-└─────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────┐
+│                         Axum HTTP Server                          │
+│  ┌────────────┐   ┌────────────┐   ┌────────────────────────┐    │
+│  │ REST /api  │   │  WS /ws    │   │ Static SPA + /api/docs │    │
+│  └─────┬──────┘   └─────┬──────┘   └────────────────────────┘    │
+│        │                │                                         │
+│        ▼                ▼                                         │
+│  ┌───────────────────────────────────────────────────────┐       │
+│  │            AppState (Arc<tokio::sync::Mutex<…>>)       │       │
+│  │  System · Disks · Networks · Components · prev rates   │       │
+│  │  broadcast::Sender<WsMessage> · counters · details     │       │
+│  └───────────────────────┬───────────────────────────────┘       │
+│                          │                                        │
+│        ┌─────────────────┼──────────────────┬──────────────┐     │
+│        ▼                 ▼                  ▼              ▼     │
+│  ┌──────────┐    ┌─────────────┐    ┌────────────┐  ┌──────────┐ │
+│  │ sysinfo  │    │ /proc, /sys │    │ systemctl  │  │ nvidia-  │ │
+│  │ CPU/MEM  │    │ net/disk/   │    │ docker,    │  │ smi /    │ │
+│  │ disks/net│    │ power/hwmon │    │ journalctl │  │ hwmon    │ │
+│  └──────────┘    └─────────────┘    └────────────┘  └──────────┘ │
+└──────────────────────────────────────────────────────────────────┘
 ```
+
+Design constraints:
+
+- **Single `src/main.rs`** — deliberate; deployment is copying one binary.
+- **Collectors are pure functions** (`get_*`) that take `&System` / `&mut Disks`
+  and return serializable structs.
+- **All locks are short-lived** — acquire, collect, release, then broadcast.
+- **No frontend build** — HTML/CSS/JS are static files; Chart.js is vendored so
+  the dashboard works offline.
 
 ---
 
@@ -73,52 +86,86 @@ Or use the convenience script:
 
 ```
 laptop-dashboard-rust/
-├── Cargo.toml              # Dependencies
-├── run.sh                  # Build + run script
+├── Cargo.toml
+├── run.sh
 ├── src/
-│   └── main.rs             # Single-file backend (Axum + sysinfo)
+│   └── main.rs                  # Backend: collectors, WS, REST, control
 ├── static/
-│   ├── index.html          # SPA layout (Tailwind + Chart.js + htmx via CDN)
-│   └── dashboard.js        # WebSocket client + Chart.js rendering
+│   ├── index.html               # SPA shell (11 tabs, modals)
+│   ├── app.css                  # Themes, layout, components, responsive rules
+│   ├── dashboard.js             # WS client, charts, tables, settings, palette
+│   ├── api-docs.html            # Rendered OpenAPI endpoint list (/api/docs)
+│   └── vendor/
+│       └── chart.umd.min.js     # Chart.js 4.4.1 (vendored, no CDN dependency)
 ├── docs/
-│   ├── architecture.md     # This file
-│   ├── api.md              # REST + WS API reference
-│   └── development.md      # Contributing / extending guide
-└── README.md               # This file
+│   ├── architecture.md
+│   ├── api.md
+│   └── development.md
+└── README.md
 ```
+
+Static assets are served from `/static/*`; `index.html` and `api-docs.html` are
+embedded with `include_str!` at compile time so `/` and `/api/docs` work even if
+the working directory changes.
 
 ---
 
-## API Reference
+## Tabs & Data Sources
 
-### REST Endpoints (initial load / non-WS clients)
+| Tab | Backend source | Transport |
+|-----|----------------|-----------|
+| Charts | `get_resources` + histories | WS 5 s |
+| Processes | sysinfo + `/proc/<pid>` | WS 10 s |
+| Ports | `/proc/net/*` + fd→PID map | WS 15 s |
+| Services | `systemctl`, `docker ps` | WS 30 s |
+| Sensors | `Components`, `/sys/class/hwmon`, GPU CLIs | WS 15 s |
+| Battery | `/sys/class/power_supply`, platform_profile, governor | WS 30 s |
+| Disks | sysinfo `Disks`, `/proc/diskstats`, `/proc/mounts`, `df -i` | WS 30 s |
+| Network | sysinfo `Networks`, `/proc/net/*` | WS 10 s |
+| Logs | `journalctl`, `dmesg`, `docker logs` | On demand |
+| System | DMI, `/proc`, `dpkg`/`rpm`/`pacman` | Init + on demand |
+| Control | CLI allowlist | On demand |
+
+### REST Endpoints
 
 | Method | Path | Response |
 |--------|------|----------|
 | GET | `/api/system` | `SystemInfo` |
+| GET | `/api/system/details` | `SystemDetails` |
 | GET | `/api/resources` | `ResourceSnapshot` |
 | GET | `/api/ports` | `PortInfo[]` |
 | GET | `/api/processes` | `ProcessInfo[]` |
 | GET | `/api/services` | `ServiceInfo[]` |
+| GET | `/api/sensors` | `SensorsSnapshot` |
+| GET | `/api/battery` | `BatterySnapshot` |
+| GET | `/api/disks` | `DiskInfo[]` |
+| GET | `/api/network` | `NetworkSnapshot` |
+| GET | `/api/logs` | `LogsResponse` |
+| GET | `/api/health` | status/version |
+| GET | `/api/openapi.json` | OpenAPI 3.0 |
+| GET | `/api/docs` | Rendered API reference (HTML) |
+| GET | `/metrics` | Prometheus text |
+| POST | `/api/control` | `ControlResponse` |
+| POST | `/api/process/kill` | `ControlResponse` |
+| POST | `/api/service/action` | `ControlResponse` |
 
 ### WebSocket `/ws`
 
-**Client → Server:** (none, connection kept alive)
+Server → client only. Messages are `{ "type": "<Type>", "data": <payload> }`.
 
-**Server → Client:** JSON messages with `type` tag:
+| Type | Frequency |
+|------|-----------|
+| `Init` | On connect (full snapshot) |
+| `Resources` | 5 s |
+| `Processes` | 10 s |
+| `Network` | 10 s |
+| `Ports` | 15 s |
+| `Sensors` | 15 s |
+| `Services` | 30 s |
+| `Battery` | 30 s |
+| `Disks` | 30 s |
 
-```json
-// Initial snapshot (sent immediately on connect)
-{ "type": "Init", "data": { "system": {}, "resources": {}, "ports": [], "processes": [], "services": [] } }
-
-// Periodic updates
-{ "type": "Resources", "data": { "cpu_percent": 37.6, "memory_percent": 74.2, ... } }
-{ "type": "Ports", "data": [ { "port": 8080, "protocol": "tcp", "pid": 1234, ... } ] }
-{ "type": "Processes", "data": [ { "pid": 1234, "name": "firefox", "cpu_percent": 12.3, ... } ] }
-{ "type": "Services", "data": [ { "name": "docker", "status": "running", "service_type": "systemd", ... } ] }
-```
-
-**Broadcast intervals:** Resources=5s, Ports=15s, Processes=10s, Services=30s.
+Full payloads: [`api.md`](api.md).
 
 ---
 
@@ -126,58 +173,78 @@ laptop-dashboard-rust/
 
 ```rust
 // PortInfo
-{ port: u16, protocol: "tcp"|"udp", pid: u32, process_name: String, username: String, command: String, local_address: String }
+{ port, protocol, pid, process_name, username, command, local_address, state, service_name }
 
 // ProcessInfo
-{ pid: u32, name: String, cpu_percent: f32, memory_percent: f32, memory_mb: f32, username: String, cmdline: String, status: String }
+{ pid, parent_pid, name, cpu_percent, memory_percent, memory_mb, username, cmdline, status }
 
 // ResourceSnapshot
-{ timestamp: f64, cpu_percent: f32, cpu_per_core: Vec<f32>, memory_percent: f32, memory_used_mb: f32, memory_total_mb: f32, disk_percent: f32, disk_used_gb: f32, disk_total_gb: f32, net_sent_mb_s: f32, net_recv_mb_s: f32, load_1m: f32, load_5m: f32, load_15m: f32, temperatures: HashMap<String, f32> }
+{ timestamp, cpu_percent, cpu_per_core, memory_percent, memory_used_mb,
+  memory_total_mb, swap_used_mb, swap_total_mb, disk_percent, disk_used_gb,
+  disk_total_gb, net_sent_mb_s, net_recv_mb_s, load_1m, load_5m, load_15m,
+  temperatures, profile, available_profiles, governor, available_governors }
 
-// ServiceInfo
-{ name: String, status: String, service_type: "systemd"|"docker", description: String }
+// DiskInfo
+{ name, mount_point, file_system, options, total_gb, used_gb, percent,
+  inodes_total, inodes_used, inodes_percent, removable, read_only,
+  read_mb_s, write_mb_s, read_iops, write_iops }
 
-// SystemInfo
-{ hostname: String, kernel: String, distro: String, arch: String, uptime_seconds: u64, uptime_human: String, boot_time: u64, cpu_count: usize, cpu_count_physical: usize, memory_total_gb: f32 }
+// NetworkSnapshot
+{ interfaces: [{ name, ip_addresses, mac, mtu, state, link_speed_mbps,
+                  received_total_mb, transmitted_total_mb, recv_mb_s, sent_mb_s }],
+  connections: [{ protocol, local_address, remote_address, state, pid, process_name }] }
+
+// SystemDetails
+{ vendor, product, board, bios_version, kernel_cmdline, package_manager,
+  package_count, modules: [{ name, size, used_by }], environment: [{ key, value }] }
 ```
+
+Other structs (`SensorsSnapshot`, `BatterySnapshot`, `SystemInfo`,
+`ServiceInfo`) are documented in [`api.md`](api.md).
 
 ---
 
 ## Development
 
 ### Prerequisites
-- Rust 1.70+ (`rustup install stable`)
-- Linux (uses `/proc/net/*`, `/proc/loadavg`, `systemctl`, `docker`)
+- Rust 1.70+
+- Linux (`/proc`, `/sys`, `systemctl`; `docker`, `nvidia-smi`, `rocm-smi`,
+  `journalctl`, `dmesg` are optional)
 
-### Adding a new metric
-1. Add field to `ResourceSnapshot` (or new struct)
-2. Collect in `get_resources()` using `sysinfo` or `/proc`
-3. Add to `Init` and `Resources` WS messages
-4. Add chart/card in `static/index.html` + `dashboard.js`
+### Adding a metric
+1. Add a field to `ResourceSnapshot` or a new struct.
+2. Implement a pure collector (`get_*`).
+3. Include it in `InitData` and/or the broadcast loop with a counter.
+4. Add a `WsMessage` variant, render it in `dashboard.js`.
+5. Document it in `docs/api.md`.
 
-### Adding a new tab
-1. Add tab button in `index.html` (follow existing pattern)
-2. Add tab panel with table/chart
-3. Add WS message type (e.g., `Gpu`, `Containers`)
-4. Collect data in `start_broadcast()` with counter
-5. Render in `dashboard.js` `handleMessage()`
+### Adding a tab
+1. Add a tab button + `role="tabpanel"` section in `index.html`.
+2. Add a renderer in `dashboard.js` and register it in `handleMessage`.
+3. Add backend collector + broadcast counter + WS variant if needed.
+4. Add the tab id to the keyboard-shortcut/palette lists and docs.
 
 ### Building for distribution
 ```bash
 cargo build --release
 strip target/release/laptop-dashboard
-# Binary is self-contained, copy anywhere
+# Copy the binary + static/ directory (or run from the repo root)
 ```
 
 ---
 
 ## Security Notes
 
-- **Localhost only**: Binds to `127.0.0.1:8080` — no network exposure
-- **No authentication**: Intended for single-user local access
-- **No HTTPS**: Use SSH tunnel or reverse proxy if remote access needed
-- **Process enumeration**: Reads `/proc` — standard Linux permissions apply
-- **Docker/systemd**: Requires user in `docker` group for container list
+- **Localhost only**: hardcoded `127.0.0.1:8080`; no network exposure.
+- **No authentication/TLS**: single-user local tool; use an SSH tunnel for remote
+  access (`ssh -L 8080:localhost:8080 user@host`).
+- **Mutating endpoints** (`/api/control`, `/api/process/kill`,
+  `/api/service/action`) require a CSRF header and validate every action,
+  service name, PID and signal against allowlists.
+- **No shell interpolation**: commands are executed with argument arrays.
+- **Process enumeration** reads `/proc`; standard Linux permissions apply.
+- **Docker/systemd control** succeeds only for units/containers the dashboard
+  user may manage.
 
 ---
 

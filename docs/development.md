@@ -1,20 +1,22 @@
 # Development Guide — Laptop Dashboard
 
 ## Prerequisites
+
 - Rust 1.70+ (`rustup default stable`)
-- Linux (tested on Kali, Ubuntu, Arch)
-- `systemctl`, `docker` CLI available for services tab
+- Linux (tested on Kali/Ubuntu)
+- Optional CLIs: `systemctl`, `docker`, `journalctl`, `dmesg`, `nvidia-smi`,
+  `rocm-smi`, `df`, `dpkg`/`rpm`/`pacman`
 
 ## Building
 
 ```bash
-# Debug build
+# Debug
 cargo build
 
-# Release build (optimized, ~3MB binary)
+# Release (optimized, ~5 MB; ~3.7 MB after strip)
 cargo build --release
 
-# Run directly
+# Run (serves static/ from the repo root)
 ./target/release/laptop-dashboard
 ```
 
@@ -22,143 +24,144 @@ cargo build --release
 
 ```
 src/
-└── main.rs          # Entire backend (~570 lines)
+└── main.rs          # Entire backend: collectors, WS, REST, control
 
 static/
-├── index.html       # SPA (Tailwind + Chart.js + htmx via CDN)
-└── dashboard.js     # WS client + rendering logic
+├── index.html       # SPA shell, 11 tab panels, modals
+├── app.css          # Themes, layout, components, responsive rules
+├── dashboard.js     # WS client, charts, tables, settings, palette
+├── api-docs.html    # Rendered OpenAPI list at /api/docs
+└── vendor/
+    └── chart.umd.min.js   # Chart.js 4.4.1 (vendored)
 
 docs/
-├── architecture.md  # System design
-├── api.md           # REST + WS reference
-└── development.md   # This file
+├── architecture.md
+├── api.md
+└── development.md
 ```
+
+No frontend build step. `index.html` and `api-docs.html` are embedded with
+`include_str!`; CSS/JS/vendor files are served from `static/` at runtime.
 
 ## Key Components
 
-### `AppState` (shared across all handlers)
+### `AppState`
+
 ```rust
 struct AppState {
-    tx: broadcast::Sender<WsMessage>,      // WS fanout
-    system: Arc<Mutex<System>>,            // sysinfo System
-    disks: Arc<Mutex<Disks>>,              // sysinfo Disks
-    networks: Arc<Mutex<Networks>>,        // sysinfo Networks
-    prev_net: Arc<Mutex<Option<(u64,u64,Instant)>>>, // for net rate calc
-    counters: Arc<Mutex<Counters>>,        // broadcast interval counters
+    tx: broadcast::Sender<WsMessage>,       // WS fanout
+    system: Arc<Mutex<System>>,             // sysinfo System
+    disks: Arc<Mutex<Disks>>,               // sysinfo Disks
+    networks: Arc<Mutex<Networks>>,         // sysinfo Networks
+    components: Arc<Mutex<Components>>,     // temperatures
+    prev_net: Arc<Mutex<Option<(u64, u64, Instant)>>>, // aggregate rates
+    prev_iface: Arc<Mutex<RateMap>>,        // per-interface rates
+    prev_disk: Arc<Mutex<DiskRateMap>>,     // per-disk rates + IOPS
+    counters: Arc<Mutex<Counters>>,         // broadcast intervals
+    details: Arc<SystemDetails>,            // static hardware/software inventory
 }
 ```
 
-### Collector Functions (pure, testable)
+All locks are `tokio::sync::Mutex` and held only while collecting. Never hold a
+lock across a `send().await` to a WebSocket client.
+
+### Collector Functions
+
 | Function | Source | Output |
 |----------|--------|--------|
-| `get_system_info()` | `System` static methods | `SystemInfo` |
-| `get_ports()` | `/proc/net/tcp`, `/proc/net/udp` + `sysinfo` processes | `Vec<PortInfo>` |
-| `get_processes()` | `sysinfo::System::processes()` | `Vec<ProcessInfo>` |
-| `get_resources()` | `sysinfo` + `/proc/loadavg` | `ResourceSnapshot` |
+| `get_system_info(&System)` | sysinfo + `/etc/os-release` | `SystemInfo` |
+| `get_system_details()` | DMI, `/proc`, package manager | `SystemDetails` |
+| `get_resources(…)` | sysinfo + `/proc/loadavg` + components | `ResourceSnapshot` |
+| `get_ports(&System)` | `/proc/net/{tcp,tcp6,udp,udp6}` + `/proc/*/fd` | `Vec<PortInfo>` |
+| `get_processes(&System)` | sysinfo processes | `Vec<ProcessInfo>` |
 | `get_services()` | `systemctl`, `docker ps` | `Vec<ServiceInfo>` |
+| `get_sensors(&mut Components)` | sysinfo + hwmon + GPU CLIs | `SensorsSnapshot` |
+| `get_battery()` | power_supply, platform_profile, governor | `BatterySnapshot` |
+| `get_disks(&Disks, &mut DiskRateMap)` | sysinfo + `/proc/diskstats` + `/proc/mounts` + `df -i` | `Vec<DiskInfo>` |
+| `get_network(&mut Networks, &mut RateMap, &System)` | sysinfo + `/proc/net/*` | `NetworkSnapshot` |
+| `collect_logs(&LogsQuery)` | journalctl / dmesg / docker | `(ok, message, lines)` |
 
-All take `&System` or `&mut System` — no global state, easy to unit test.
+Most collectors take `&System`/`&mut Disks` and are pure with respect to app
+state; rate collectors take a mutable "previous sample" map.
 
 ### WebSocket Flow
+
 ```
 Client connects
     │
     ▼
 handle_socket()
-    │
     ├─► Lock state, collect full snapshot
-    ├─► Send Init message
-    │
-    ├─► Split socket: (sender, receiver)
-    │
+    ├─► Send Init (boxed)
+    ├─► Split socket: sender/receiver
     ├─► Spawn send_task: rx.recv() → sender.send()
-    │
-    └─► Spawn recv_task: receiver.next() → discard
+    └─► Spawn recv_task: discard client messages
 ```
 
 ### Broadcast Loop (`start_broadcast`)
-```rust
-loop {
-    interval.tick().await;  // 5s
-    
-    // Collect (locks held briefly)
-    let resources = get_resources(...);
-    tx.send(Resources(resources));
-    
-    if counter.port % 3 == 0 { tx.send(Ports(get_ports(...))) }
-    if counter.proc % 2 == 0 { tx.send(Processes(get_processes(...))) }
-    if counter.svc % 6 == 0 { tx.send(Services(get_services())) }
-}
-```
+
+The loop ticks every **5 seconds**, refreshing sysinfo once per tick:
+
+| Data | Counter modulo | Effective interval |
+|------|----------------|--------------------|
+| Resources | every tick | 5 s |
+| Processes | `% 2` | 10 s |
+| Network | `% 2` | 10 s |
+| Ports | `% 3` | 15 s |
+| Sensors | `% 3` | 15 s |
+| Disks | `% 6` | 30 s |
+| Services | `% 6` | 30 s |
+| Battery | `% 6` | 30 s |
 
 ---
 
 ## Extending the Dashboard
 
-### 1. Add a New Metric (e.g., GPU)
+### 1. Add a New Metric
 
 **Backend:**
-```rust
-// 1. Add to ResourceSnapshot or new GpuInfo struct
-struct GpuInfo { name: String, temp: f32, mem_used: u64, mem_total: u64, util: f32 }
 
-// 2. Collector
-fn get_gpu(sys: &System) -> Vec<GpuInfo> {
-    // nvidia-smi / rocm-smi / intel_gpu_top via subprocess
-    // or sysinfo components() for temps
+```rust
+// 1. Add a field to ResourceSnapshot or a new serializable struct
+struct GpuInfo { name: String, utilization: f32, temperature: f32 }
+
+// 2. Pure collector
+fn get_gpu() -> Vec<GpuInfo> {
+    // parse nvidia-smi / rocm-smi
 }
 
-// 3. Add to InitData and broadcast loop
+// 3. Include in InitData + broadcast loop
 counters.gpu += 1;
-if counters.gpu % 4 == 0 { tx.send(Gpu(get_gpu(&sys))) }
+if counters.gpu % 4 == 0 {
+    let _ = tx.send(WsMessage::Gpu(get_gpu()));
+}
 
-// 4. Add WS message variant
+// 4. Add the enum variant
 enum WsMessage { ..., Gpu(Vec<GpuInfo>) }
 ```
 
 **Frontend (`dashboard.js`):**
+
 ```javascript
 handleMessage(msg) {
-    switch(msg.type) {
+    switch (msg.type) {
         case 'Gpu': this.renderGpu(msg.data); break;
     }
-}
-
-renderGpu(gpus) {
-    // Add chart cards, update DOM
 }
 ```
 
 ### 2. Add a New Tab
 
-**HTML (`index.html`):**
-```html
-<button class="tab-btn" data-tab="gpu" onclick="switchTab('gpu')">GPU</button>
-<div id="tab-gpu" class="hidden" role="tabpanel">
-    <canvas id="gpu-chart"></canvas>
-    <table id="gpu-table">...</table>
-</div>
-```
-
-**JS (`dashboard.js`):**
-```javascript
-initCharts() {
-    this.charts.gpu = new Chart(document.getElementById('gpu-chart'), { ... });
-}
-
-handleMessage(msg) {
-    case 'Gpu': this.renderGpu(msg.data); break;
-}
-
-renderGpu(data) {
-    // Update chart, table
-}
-```
+1. `index.html`: add the tab button in the tab strip and a
+   `<section role="tabpanel" id="tab-gpu" hidden>`.
+2. `dashboard.js`: add `'gpu'` to `TABS`, add a `renderGpu` method, call it from
+   `handleMessage`, and register it in the palette/keyboard lists.
+3. Backend: collector + broadcast counter + `WsMessage` variant.
+4. Update `docs/api.md` and `docs/architecture.md`.
 
 ### 3. Add a REST Endpoint
 
 ```rust
-// In main.rs router
 .route("/api/gpu", get(api_gpu))
 
 async fn api_gpu(State(state): State<Arc<AppState>>) -> impl IntoResponse {
@@ -167,38 +170,56 @@ async fn api_gpu(State(state): State<Arc<AppState>>) -> impl IntoResponse {
 }
 ```
 
+### 4. Add a Control Action
+
+1. Add the action to `validate_action`.
+2. Handle it in `execute_control` with an argument array (no shell strings).
+3. Validate any `value` (e.g. `validate_percent_value`).
+4. Add the button to the Control tab and to the control allowlist docs.
+
+Mutating endpoints must call `csrf_ok(&headers)` and return
+`ControlResponse { success, message }`.
+
 ---
 
 ## Testing
 
-### Unit Tests (add to `main.rs` or separate `tests/`)
-```rust
-#[cfg(test)]
-mod tests {
-    use super::*;
-    
-    #[test]
-    fn test_parse_hex_ip() {
-        assert_eq!(parse_hex_ip("0100007F"), "127.0.0.1");
-        assert_eq!(parse_hex_ip("00000000"), "0.0.0.0");
-    }
-    
-    #[test]
-    fn test_human_uptime() {
-        assert_eq!(human_uptime(3661), "1h 1m");
-        assert_eq!(human_uptime(90061), "1d 1h 1m");
-    }
-}
+### Unit tests
+
+```bash
+cargo test
 ```
 
-Run: `cargo test`
+Existing tests cover `/proc` address parsing, TCP state names, mount escape
+decoding, uptime formatting, unit-name/priority validation, percent validation
+and the control-action allowlist.
 
-### Manual Testing
+### Code quality gate
+
 ```bash
-# Test REST
-curl -s http://127.0.0.1:8080/api/system | jq .
+cargo fmt --check
+cargo clippy -- -D warnings
+cargo test
+```
 
-# Test WS
+### Manual testing
+
+```bash
+# REST
+curl -s http://127.0.0.1:8080/api/health | jq .
+curl -s http://127.0.0.1:8080/api/disks | jq '.[0]'
+curl -s 'http://127.0.0.1:8080/api/logs?source=kernel&lines=20' | jq '.lines | length'
+
+# CSRF rejection (expect success:false)
+curl -s -X POST http://127.0.0.1:8080/api/process/kill \
+  -H 'Content-Type: application/json' -d '{"pid":1}'
+
+# Accepted request
+curl -s -X POST http://127.0.0.1:8080/api/process/kill \
+  -H 'X-Requested-With: XMLHttpRequest' -H 'Content-Type: application/json' \
+  -d '{"pid":999999,"signal":"TERM"}'
+
+# WebSocket
 python3 -c "
 import asyncio, websockets, json
 async def t():
@@ -208,26 +229,27 @@ asyncio.run(t())
 "
 ```
 
+Headless UI smoke test: launch Chrome with `--remote-debugging-port`, drive it
+over CDP, assert WS state, chart count, tab visibility, row counts and zero
+console errors.
+
 ---
 
 ## Profiling & Performance
 
 ```bash
-# CPU profile
 cargo build --release
 perf record ./target/release/laptop-dashboard
 perf report
 
-# Memory
 valgrind --tool=massif ./target/release/laptop-dashboard
 ms_print massif.out.*
 
-# Binary size
 strip target/release/laptop-dashboard
 ls -lh target/release/laptop-dashboard
 ```
 
-Typical release binary: **~3 MB**, RSS: **~15-25 MB** at runtime.
+Typical release binary: **~5 MB**, **~3.7 MB stripped**, RSS: **~15–25 MB**.
 
 ---
 
@@ -235,21 +257,23 @@ Typical release binary: **~3 MB**, RSS: **~15-25 MB** at runtime.
 
 | Issue | Fix |
 |-------|-----|
-| `Permission denied` reading `/proc/net/tcp` | Run as same user (not root needed) |
-| Docker list empty | Add user to `docker` group: `sudo usermod -aG docker $USER` |
-| No temperatures | Not wired up — `sysinfo::Components` is available behind the default `component` feature |
-| Port PID always 0 | Requires `/proc/*/fd` scanning (procfs crate) — PR welcome |
-| WS disconnects on tab switch | Browser throttles background tabs — use `visibilitychange` to reconnect |
+| `Address already in use` | Stop the other instance: `ss -ltnp \| grep :8080` |
+| Docker list/logs empty | Install Docker and add the user to the `docker` group |
+| No temperatures | CPU/board sensors may be absent in VMs; check `sensors` |
+| No battery data | Desktop hardware returns empty arrays (expected) |
+| Permission denied for service actions | System units require privileges; run as a user allowed by polkit |
+| Charts missing | Confirm `static/vendor/chart.umd.min.js` exists and `/static/vendor/chart.umd.min.js` returns 200 |
+| WS disconnects on tab switch | Browser throttles background tabs; the client reconnects automatically |
 
 ---
 
 ## Contributing
 
-1. Fork → branch → PR
-2. Keep `main.rs` single-file (philosophy: deployable binary)
-3. Frontend stays in `static/` — no build step
-4. Update `docs/api.md` for new endpoints/messages
-5. Run `cargo fmt && cargo clippy` before commit
+1. Fork → branch → PR.
+2. Keep `main.rs` single-file (deployment philosophy).
+3. Frontend stays in `static/` — no bundler, no npm.
+4. Update `docs/api.md` for new endpoints/messages.
+5. Run `cargo fmt && cargo clippy && cargo test` before committing.
 
 ---
 
@@ -257,7 +281,7 @@ Typical release binary: **~3 MB**, RSS: **~15-25 MB** at runtime.
 
 - [ ] `cargo build --release`
 - [ ] `strip target/release/laptop-dashboard`
-- [ ] Test on clean VM (no dev tools)
-- [ ] Verify binary runs with only `libc` + `libgcc_s` + `libm` + `libpthread` + `libdl` + `librt`
+- [ ] Test on a clean VM
+- [ ] Verify `static/` ships alongside the binary (or run from repo root)
 - [ ] Update version in `Cargo.toml`
 - [ ] Tag: `git tag v0.x.x`

@@ -1,6 +1,7 @@
 # Laptop System Dashboard (Rust)
 
-> A real-time, local-only system monitoring dashboard for Linux. Single binary, zero runtime dependencies.
+> A real-time, local-only system monitor for Linux. One Rust binary, a static
+> SPA, no build step, no runtime services.
 
 ![Dashboard](docs/screenshot.png)
 
@@ -9,7 +10,7 @@
 ## TL;DR
 
 ```bash
-git clone https://github.com/yourname/laptop-dashboard-rust
+git clone <this-repo>
 cd laptop-dashboard-rust
 ./run.sh
 # Open http://127.0.0.1:8080
@@ -17,16 +18,25 @@ cd laptop-dashboard-rust
 
 ---
 
-## What You See
+## What You Get
 
 | Tab | Data | Refresh |
 |-----|------|---------|
-| **Overview** | CPU/RAM/Disk/Net sparklines + load + uptime | 5s (WebSocket) |
-| **Ports** | All listening TCP/UDP ports, PID, process, user, command | 15s |
-| **Processes** | Top 50 by CPU+MEM, searchable, PID, user, status, cmdline | 10s |
-| **Services** | Active systemd units + Docker containers | 30s |
+| **Charts** | CPU (per-core), memory stack, network stack, temperature, disk, battery; 1m–24h ranges; PNG/CSV export | 5 s |
+| **Processes** | Top 100 by CPU+memory, sortable, tree view, user/CPU/memory filters, kill with confirmation | 10 s |
+| **Ports** | Listening TCP/UDP sockets with PID, process, user, command, service name; state filters; kill-on-port | 15 s |
+| **Services** | systemd units + Docker containers; start/stop/restart/reload/enable/disable + logs | 30 s |
+| **Sensors** | CPU/board temperatures, fan RPM, GPU utilization/temperature | 15 s |
+| **Battery** | Charge, health, cycles, power draw, time remaining, history, profile/governor switching | 30 s |
+| **Disks** | Per-mount usage, inodes, mount options, read/write MB/s + IOPS | 30 s |
+| **Network** | Per-interface addresses/rates/link speed, connection table, bandwidth chart | 10 s |
+| **Logs** | journalctl, dmesg, docker logs; filters, search highlight, auto-scroll, export | On demand |
+| **System** | DMI hardware, kernel cmdline, modules, environment, package count | On demand |
+| **Control** | Display, volume, brightness, media, mic, Bluetooth, keyboard backlight, lock/sleep/hibernate | On demand |
 
-**System bar:** hostname, kernel, distro, arch, CPU cores, total RAM, uptime
+Plus: dark/light/auto theme, 3 width modes, high-contrast mode, threshold alerts
+with browser notifications, command palette, keyboard shortcuts, and a
+responsive mobile layout.
 
 ---
 
@@ -34,9 +44,9 @@ cd laptop-dashboard-rust
 
 | Aspect | Python (psutil) | Rust (sysinfo) |
 |--------|-----------------|----------------|
-| Binary size | ~50 MB (venv) | **~3 MB** |
+| Binary size | ~50 MB (venv) | **~3.7 MB stripped** |
 | RSS at runtime | ~80 MB | **~15 MB** |
-| Startup time | ~2s | **~50ms** |
+| Startup time | ~2 s | **~50 ms** |
 | CPU overhead | measurable | negligible |
 | Deployment | `pip install` + venv | **copy binary** |
 
@@ -44,94 +54,118 @@ cd laptop-dashboard-rust
 
 ## Requirements
 
-- **Linux** (uses `/proc`, `systemctl`, `docker`)
-- **Rust 1.70+** to build (`curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`)
-- No runtime deps — single statically-linked binary
+- **Linux** (reads `/proc`, `/sys`; uses `systemctl`, `docker`, `journalctl`,
+  `nvidia-smi` when present)
+- **Rust 1.70+** to build
+- No runtime dependencies; Chart.js is vendored under `static/vendor/` so the
+  dashboard works without internet access
 
 ---
 
 ## Installation
 
-### From Source (recommended)
 ```bash
-git clone <this-repo>
-cd laptop-dashboard-rust
-./run.sh
+cargo build --release
+./target/release/laptop-dashboard
 ```
 
-### Pre-built Binary (if released)
+The process serves `static/` from the current working directory, so either run
+it from the repository root or install the binary alongside `static/`.
+
+### Optional: user service
+
 ```bash
-wget https://github.com/.../laptop-dashboard-x86_64-linux
-chmod +x laptop-dashboard
-./laptop-dashboard
+mkdir -p ~/.config/systemd/user
+# Create ~/.config/systemd/user/laptop-dashboard.service (full unit in AGENTS.md)
+systemctl --user enable --now laptop-dashboard.service
 ```
+
+See `AGENTS.md` for a complete unit file. Bind address stays
+`127.0.0.1:8080`.
 
 ---
 
-## Usage
+## Keyboard Shortcuts
 
-```bash
-# Default: http://127.0.0.1:8080
-./target/release/laptop-dashboard
-
-# Custom port (edit main.rs: SocketAddr::from(([127,0,0,1], PORT)))
-```
-
-Open browser → **http://127.0.0.1:8080**
-
-### Keyboard Shortcuts
 | Key | Action |
 |-----|--------|
-| `1` `2` `3` `4` | Switch tabs (Overview/Ports/Processes/Services) |
-| `F` | Focus port filter |
-| `P` | Focus process filter |
-| `R` | Force reconnect WS |
+| `1`…`9`, `0` | Switch tabs |
+| `←` / `→` / `Home` / `End` | Move between tabs when the tab strip is focused |
+| `Ctrl/Cmd+K` or `/` | Command palette |
+| `T` | Toggle theme |
+| `S` | Settings |
+| `R` | Refresh current tab |
+| `E` | Export CPU chart as PNG |
+| `?` | Help overlay |
+| `Esc` | Close modal/palette |
 
 ---
 
 ## Architecture
 
 ```
-┌─────────────┐     ┌──────────────┐     ┌─────────────┐
-│   Browser   │────►│  Axum HTTP   │────►│   sysinfo   │
-│  (SPA)      │◄───►│  + WebSocket │◄───►│  /proc/*    │
-└─────────────┘     └──────────────┘     └─────────────┘
-       │                   │                    │
-       │                   ▼                    │
-       │            ┌──────────────┐            │
-       └───────────►│  Broadcast   │◄───────────┘
-                    │   Channel    │
-                    └──────────────┘
+┌─────────────┐     ┌──────────────────┐     ┌─────────────────┐
+│   Browser   │────►│   Axum HTTP      │────►│ sysinfo         │
+│  static SPA │◄───►│   + WebSocket    │◄───►│ /proc, /sys     │
+└─────────────┘     └──────────────────┘     └─────────────────┘
+       │                    │                        │
+       │                    ▼                        │
+       │             ┌──────────────┐                │
+       └────────────►│  Broadcast   │◄───────────────┘
+                     │   Channel    │
+                     └──────────────┘
 ```
 
-- **Backend:** `src/main.rs` (~570 lines) — Axum + tokio + sysinfo
-- **Frontend:** `static/index.html` + `dashboard.js` — Tailwind/Chart.js/htmx via CDN
-- **Real-time:** WebSocket push (no polling)
-- **Security:** `127.0.0.1:8080` only — no auth, no TLS
+- **Backend:** `src/main.rs` — collectors, WebSocket fanout, REST, control allowlist
+- **Frontend:** `static/index.html`, `app.css`, `dashboard.js`, vendored Chart.js
+- **Real-time:** WebSocket push (no polling); exponential-backoff reconnect
+- **Security:** loopback-only; CSRF header + validation on mutating endpoints
 
 ---
 
 ## API
 
-### REST (initial load)
+Interactive docs: <http://127.0.0.1:8080/api/docs>
+OpenAPI JSON: <http://127.0.0.1:8080/api/openapi.json>
+Prometheus: <http://127.0.0.1:8080/metrics>
+
+### REST
+
 ```
-GET /api/system      → SystemInfo
-GET /api/resources   → ResourceSnapshot
-GET /api/ports       → PortInfo[]
-GET /api/processes   → ProcessInfo[]
-GET /api/services    → ServiceInfo[]
+GET  /api/system            → SystemInfo
+GET  /api/system/details    → SystemDetails
+GET  /api/resources         → ResourceSnapshot
+GET  /api/ports             → PortInfo[]
+GET  /api/processes         → ProcessInfo[]
+GET  /api/services          → ServiceInfo[]
+GET  /api/sensors           → SensorsSnapshot
+GET  /api/battery           → BatterySnapshot
+GET  /api/disks             → DiskInfo[]
+GET  /api/network           → NetworkSnapshot
+GET  /api/logs              → LogsResponse
+GET  /api/health            → { status, version }
+POST /api/control           → ControlResponse
+POST /api/process/kill      → ControlResponse
+POST /api/service/action    → ControlResponse
 ```
 
 ### WebSocket `/ws`
+
 ```json
 // On connect
-{ "type": "Init", "data": { "system":{}, "resources":{}, "ports":[], "processes":[], "services":[] } }
+{ "type": "Init", "data": { "system": {}, "details": {}, "resources": {},
+  "ports": [], "processes": [], "services": [], "sensors": {}, "battery": {},
+  "disks": [], "network": {} } }
 
 // Periodic
-{ "type": "Resources", "data": {...} }      // 5s
-{ "type": "Ports", "data": [...] }          // 15s
-{ "type": "Processes", "data": [...] }      // 10s
-{ "type": "Services", "data": [...] }       // 30s
+{ "type": "Resources", "data": {...} }   // 5s
+{ "type": "Processes", "data": [...] }   // 10s
+{ "type": "Network",   "data": {...} }   // 10s
+{ "type": "Ports",     "data": [...] }   // 15s
+{ "type": "Sensors",   "data": {...} }   // 15s
+{ "type": "Services",  "data": [...] }   // 30s
+{ "type": "Battery",   "data": {...} }   // 30s
+{ "type": "Disks",     "data": [...] }   // 30s
 ```
 
 Full spec: [`docs/api.md`](docs/api.md)
@@ -142,10 +176,10 @@ Full spec: [`docs/api.md`](docs/api.md)
 
 | Want to add... | Where |
 |----------------|-------|
-| New metric (GPU, batteries, etc.) | `get_resources()` + WS message + chart |
-| New tab (containers, logs, etc.) | `index.html` tab + `dashboard.js` render |
-| New REST endpoint | Router in `main()` + handler fn |
-| New collector | Pure fn in collectors section + call from broadcast |
+| New metric | Collector + `InitData`/broadcast + `WsMessage` variant + chart |
+| New tab | `index.html` panel + `dashboard.js` renderer + tab/palette lists |
+| New REST endpoint | Route in `main()` + handler |
+| New control action | Allowlist in `validate_action` + `execute_control` |
 
 Guide: [`docs/development.md`](docs/development.md)
 
@@ -153,28 +187,37 @@ Guide: [`docs/development.md`](docs/development.md)
 
 ## Screenshots
 
-> **Add your own:** Run dashboard → press `Print Screen` → save as `docs/screenshot.png`
+| Charts (dark) | Processes |
+|---------------|-----------|
+| ![Charts](docs/screenshot.png) | ![Processes](docs/screenshot-processes.png) |
 
-### Overview Tab
-![Overview](docs/screenshot-overview.png)
+| Sensors | Network |
+|---------|---------|
+| ![Sensors](docs/screenshot-sensors.png) | ![Network](docs/screenshot-network.png) |
 
-### Ports Tab
-![Ports](docs/screenshot-ports.png)
+| Battery | Light theme |
+|---------|-------------|
+| ![Battery](docs/screenshot-battery.png) | ![Light theme](docs/screenshot-light.png) |
 
-### Processes Tab
-![Processes](docs/screenshot-processes.png)
+Mobile (390 px):
 
-### Services Tab
-![Services](docs/screenshot-services.png)
+<img src="docs/screenshot-mobile.png" alt="Mobile layout" width="320">
+
+Captures are taken headlessly from the running dashboard at 1440×1120 (mobile
+at 390×844) and stored under `docs/`.
 
 ---
 
 ## Security
 
-- **Localhost only** — binds to `127.0.0.1`
+- **Localhost only** — hardcoded `127.0.0.1:8080`
 - **No authentication** — single-user local tool
-- **No HTTPS** — use SSH tunnel for remote: `ssh -L 8080:localhost:8080 user@host`
-- **Read-only** — no process control, no write operations
+- **No HTTPS** — use an SSH tunnel for remote access:
+  `ssh -L 8080:localhost:8080 user@host`
+- **Mutating endpoints are guarded** — CSRF header required; actions, PIDs,
+  signals, units and service names are validated/allowlisted
+- **Read-only monitoring by default** — control actions only run when you click
+  them; the backend never shells out with interpolated strings
 
 ---
 
@@ -188,5 +231,4 @@ MIT — use freely.
 
 - [sysinfo](https://github.com/GuillaumeGomez/sysinfo) — cross-platform system info
 - [Axum](https://github.com/tokio-rs/axum) — ergonomic web framework
-- [Chart.js](https://www.chartjs.org/) — simple charts
-- [htmx](https://htmx.org/) — hypermedia-driven UI
+- [Chart.js](https://www.chartjs.org/) — charts (vendored 4.4.1)
