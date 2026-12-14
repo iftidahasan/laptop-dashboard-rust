@@ -134,6 +134,7 @@
                 <button class="tab-btn active" role="tab" data-tab="ports" onclick="switchTab('ports')">Ports</button>
                 <button class="tab-btn" role="tab" data-tab="processes" onclick="switchTab('processes')">Processes</button>
                 <button class="tab-btn" role="tab" data-tab="services" onclick="switchTab('services')">Services</button>
+                <button class="tab-btn" role="tab" data-tab="control" onclick="switchTab('control')">Control</button>
             </div>
 
             <!-- Ports Tab -->
@@ -191,6 +192,107 @@
                     </div>
                 </div>
             </div>
+        </div>
+
+        <!-- Control Tab -->
+        <div class="p-4 hidden" id="tab-control" role="tabpanel">
+            <h3 class="font-semibold mb-4">Laptop Control Panel</h3>
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3" id="control-grid">
+                <!-- Display -->
+                <div class="card p-4 text-center">
+                    <div class="text-4xl mb-2">🖥️</div>
+                    <div class="font-semibold mb-2">Display</div>
+                    <div class="flex gap-2 mb-2">
+                        <button class="ctrl-btn flex-1 py-2 rounded bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)]" data-action="display_off">Off</button>
+                        <button class="ctrl-btn flex-1 py-2 rounded bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)]" data-action="display_on">On</button>
+                    </div>
+                    <button class="ctrl-btn w-full py-2 rounded bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)]" data-action="display_status">Status</button>
+                    <div id="display-status" class="mt-2 text-xs text-[var(--text-muted)] font-mono hidden"></div>
+                </div>
+
+                <!-- Volume -->
+                <div class="card p-4">
+                    <div class="text-4xl mb-2">🔊</div>
+                    <div class="font-semibold mb-2">Volume</div>
+                    <div class="flex gap-2 mb-2">
+                        <button class="ctrl-btn flex-1 py-2 rounded bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)]" data-action="volume_down" data-value="5%">−</button>
+                        <button class="ctrl-btn flex-1 py-2 rounded bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)]" data-action="mute_toggle">Mute</button>
+                        <button class="ctrl-btn flex-1 py-2 rounded bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)]" data-action="volume_up" data-value="5%">+</button>
+                    </div>
+                    <div class="flex gap-2">
+                        <button class="ctrl-btn flex-1 py-2 rounded bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)]" data-action="volume_set" data-value="25%">25%</button>
+                        <button class="ctrl-btn flex-1 py-2 rounded bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)]" data-action="volume_set" data-value="50%">50%</button>
+                        <button class="ctrl-btn flex-1 py-2 rounded bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)]" data-action="volume_set" data-value="75%">75%</button>
+                        <button class="ctrl-btn flex-1 py-2 rounded bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)]" data-action="volume_set" data-value="100%">100%</button>
+                    </div>
+                </div>
+
+                <!-- Brightness -->
+                <div class="card p-4">
+                    <div class="text-4xl mb-2">☀️</div>
+                    <div class="font-semibold mb-2">Brightness</div>
+                    <div class="flex gap-2 mb-2">
+                        <button class="ctrl-btn flex-1 py-2 rounded bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)]" data-action="brightness_down" data-value="10%">−</button>
+                        <button class="ctrl-btn flex-1 py-2 rounded bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)]" data-action="brightness_set" data-value="50%">Set</button>
+                        <button class="ctrl-btn flex-1 py-2 rounded bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)]" data-action="brightness_up" data-value="10%">+</button>
+                    </div>
+                    <div class="flex gap-2">
+                        <button class="ctrl-btn flex-1 py-2 rounded bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)]" data-action="brightness_set" data-value="10%">10%</button>
+                        <button class="ctrl-btn flex-1 py-2 rounded bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)]" data-action="brightness_set" data-value="30%">30%</button>
+                        <button class="ctrl-btn flex-1 py-2 rounded bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)]" data-action="brightness_set" data-value="70%">70%</button>
+                        <button class="ctrl-btn flex-1 py-2 rounded bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)]" data-action="brightness_set" data-value="100%">100%</button>
+                    </div>
+                </div>
+
+                <!-- Keyboard Backlight -->
+                <div class="card p-4">
+                    <div class="text-4xl mb-2">⌨️</div>
+                    <div class="font-semibold mb-2">KBD Light</div>
+                    <div class="flex gap-2">
+                        <button class="ctrl-btn flex-1 py-2 rounded bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)]" data-action="keyboard_backlight_down">−</button>
+                        <button class="ctrl-btn flex-1 py-2 rounded bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)]" data-action="keyboard_backlight_up">+</button>
+                    </div>
+                </div>
+
+                <!-- Media -->
+                <div class="card p-4">
+                    <div class="text-4xl mb-2">▶️</div>
+                    <div class="font-semibold mb-2">Media</div>
+                    <div class="flex gap-2">
+                        <button class="ctrl-btn flex-1 py-2 rounded bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)]" data-action="media_prev">⏮</button>
+                        <button class="ctrl-btn flex-1 py-2 rounded bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)]" data-action="media_play_pause">⏯</button>
+                        <button class="ctrl-btn flex-1 py-2 rounded bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)]" data-action="media_next">⏭</button>
+                    </div>
+                </div>
+
+                <!-- Mic -->
+                <div class="card p-4">
+                    <div class="text-4xl mb-2">🎤</div>
+                    <div class="font-semibold mb-2">Microphone</div>
+                    <button class="ctrl-btn w-full py-2 rounded bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)]" data-action="mic_mute_toggle">Mute/Unmute</button>
+                </div>
+
+                <!-- Bluetooth -->
+                <div class="card p-4">
+                    <div class="text-4xl mb-2">🔵</div>
+                    <div class="font-semibold mb-2">Bluetooth</div>
+                    <button class="ctrl-btn w-full py-2 rounded bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--accent)]" data-action="bluetooth_toggle">Toggle</button>
+                </div>
+
+                <!-- Power -->
+                <div class="card p-4 border-l-4 border-[var(--red)]">
+                    <div class="text-4xl mb-2">🔒</div>
+                    <div class="font-semibold mb-2">Session</div>
+                    <div class="flex gap-2">
+                        <button class="ctrl-btn flex-1 py-2 rounded bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--red)]" data-action="lock">Lock</button>
+                        <button class="ctrl-btn flex-1 py-2 rounded bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--yellow)]" data-action="sleep">Sleep</button>
+                    </div>
+                    <button class="ctrl-btn w-full py-2 mt-2 rounded bg-[var(--bg)] border border-[var(--border)] hover:border-[var(--red)]" data-action="hibernate">Hibernate</button>
+                </div>
+            </div>
+
+            <!-- Status Toast -->
+            <div id="ctrl-toast" class="fixed bottom-4 right-4 hidden z-50 px-4 py-3 rounded border transition-all duration-300"></div>
         </div>
 
         <!-- System Info Footer -->

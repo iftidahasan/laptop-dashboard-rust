@@ -3,15 +3,15 @@ use axum::{
         ws::{Message, WebSocket, WebSocketUpgrade},
         State,
     },
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     response::{Html, IntoResponse},
-    routing::{get, get_service},
+    routing::{get, get_service, post},
     Router,
 };
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use std::{
-    net::SocketAddr,
+    net::{IpAddr, Ipv4Addr, SocketAddr},
     sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -104,6 +104,329 @@ struct InitData {
     ports: Vec<PortInfo>,
     processes: Vec<ProcessInfo>,
     services: Vec<ServiceInfo>,
+}
+
+// ==================== Control Panel ====================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ControlAction {
+    action: String,
+    #[serde(default)]
+    value: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ControlResponse {
+    success: bool,
+    message: String,
+}
+
+// Validate numeric percentage values (e.g., "5%", "50", "100%")
+fn validate_percent_value(value: &str) -> Result<u8, String> {
+    let trimmed = value.trim().trim_end_matches('%');
+    let num: u8 = trimmed.parse().map_err(|_| format!("Invalid percent value: {}", value))?;
+    if num > 100 {
+        return Err("Percent value must be 0-100".into());
+    }
+    Ok(num)
+}
+
+// Validate action string against allowlist
+fn validate_action(action: &str) -> bool {
+    matches!(
+        action,
+        "display_off"
+            | "display_on"
+            | "display_status"
+            | "mute_toggle"
+            | "volume_up"
+            | "volume_down"
+            | "volume_set"
+            | "brightness_up"
+            | "brightness_down"
+            | "brightness_set"
+            | "mic_mute_toggle"
+            | "lock"
+            | "sleep"
+            | "hibernate"
+            | "bluetooth_toggle"
+            | "keyboard_backlight_up"
+            | "keyboard_backlight_down"
+            | "media_play_pause"
+            | "media_next"
+            | "media_prev"
+    )
+}
+
+fn execute_control(action: &ControlAction) -> ControlResponse {
+    match action.action.as_str() {
+        "display_off" => {
+            // Turn off display using xset (X11) or dpms
+            if std::process::Command::new("xset")
+                .args(["dpms", "force", "off"])
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false)
+            {
+                ControlResponse { success: true, message: "Display turned off".into() }
+            } else {
+                ControlResponse { success: false, message: "Failed to turn off display (xset not available)".into() }
+            }
+        }
+        "display_on" => {
+            // Turn on display using xset (X11)
+            if std::process::Command::new("xset")
+                .args(["dpms", "force", "on"])
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false)
+            {
+                ControlResponse { success: true, message: "Display turned on".into() }
+            } else {
+                ControlResponse { success: false, message: "Failed to turn on display (xset not available)".into() }
+            }
+        }
+        "display_status" => {
+            // Query display DPMS status using xset
+            let output = std::process::Command::new("xset")
+                .args(["q"])
+                .output();
+            match output {
+                Ok(out) if out.status.success() => {
+                    let stdout = String::from_utf8_lossy(&out.stdout);
+                    // Parse DPMS status from xset q output
+                    // Look for "DPMS is Enabled/Disabled" and "Monitor is On/Off/Standby/Suspend/Off"
+                    let mut dpms_enabled = false;
+                    let mut monitor_state = "unknown";
+                    let mut dpms_available = false;
+                    for line in stdout.lines() {
+                        let line = line.trim();
+                        if line.starts_with("DPMS is") {
+                            dpms_available = true;
+                            dpms_enabled = line.contains("Enabled");
+                        } else if line.starts_with("Monitor is") {
+                            monitor_state = line.strip_prefix("Monitor is ").unwrap_or("unknown");
+                        }
+                    }
+                    if dpms_available {
+                        let status_msg = format!("DPMS: {}, Monitor: {}", if dpms_enabled { "Enabled" } else { "Disabled" }, monitor_state);
+                        ControlResponse { success: true, message: status_msg }
+                    } else {
+                        ControlResponse { success: true, message: "DPMS not available on this display".into() }
+                    }
+                }
+                Ok(_) => ControlResponse { success: false, message: "xset q failed".into() },
+                Err(_) => ControlResponse { success: false, message: "xset not found".into() },
+            }
+        }
+        "mute_toggle" => {
+            let status = std::process::Command::new("pactl")
+                .args(["set-sink-mute", "@DEFAULT_SINK@", "toggle"])
+                .status();
+            match status {
+                Ok(s) if s.success() => ControlResponse { success: true, message: "Mute toggled".into() },
+                Ok(_) => ControlResponse { success: false, message: "pactl failed".into() },
+                Err(_) => ControlResponse { success: false, message: "pactl not found".into() },
+            }
+        }
+        "volume_up" => {
+            let step = action.value.as_deref().unwrap_or("5%");
+            let pct = match validate_percent_value(step) {
+                Ok(v) => v,
+                Err(e) => return ControlResponse { success: false, message: e },
+            };
+            let arg = format!("+{}%", pct);
+            let status = std::process::Command::new("pactl")
+                .args(["set-sink-volume", "@DEFAULT_SINK@", &arg])
+                .status();
+            match status {
+                Ok(s) if s.success() => ControlResponse { success: true, message: format!("Volume up {}%", pct) },
+                Ok(_) => ControlResponse { success: false, message: "pactl failed".into() },
+                Err(_) => ControlResponse { success: false, message: "pactl not found".into() },
+            }
+        }
+        "volume_down" => {
+            let step = action.value.as_deref().unwrap_or("5%");
+            let pct = match validate_percent_value(step) {
+                Ok(v) => v,
+                Err(e) => return ControlResponse { success: false, message: e },
+            };
+            let arg = format!("-{}%", pct);
+            let status = std::process::Command::new("pactl")
+                .args(["set-sink-volume", "@DEFAULT_SINK@", &arg])
+                .status();
+            match status {
+                Ok(s) if s.success() => ControlResponse { success: true, message: format!("Volume down {}%", pct) },
+                Ok(_) => ControlResponse { success: false, message: "pactl failed".into() },
+                Err(_) => ControlResponse { success: false, message: "pactl not found".into() },
+            }
+        }
+        "volume_set" => {
+            let level = action.value.as_deref().unwrap_or("50%");
+            let pct = match validate_percent_value(level) {
+                Ok(v) => v,
+                Err(e) => return ControlResponse { success: false, message: e },
+            };
+            let arg = format!("{}%", pct);
+            let status = std::process::Command::new("pactl")
+                .args(["set-sink-volume", "@DEFAULT_SINK@", &arg])
+                .status();
+            match status {
+                Ok(s) if s.success() => ControlResponse { success: true, message: format!("Volume set to {}%", pct) },
+                Ok(_) => ControlResponse { success: false, message: "pactl failed".into() },
+                Err(_) => ControlResponse { success: false, message: "pactl not found".into() },
+            }
+        }
+        "brightness_up" => {
+            let step = action.value.as_deref().unwrap_or("10%");
+            let pct = match validate_percent_value(step) {
+                Ok(v) => v,
+                Err(e) => return ControlResponse { success: false, message: e },
+            };
+            let arg = format!("+{}%", pct);
+            let status = std::process::Command::new("brightnessctl")
+                .args(["set", &arg])
+                .status();
+            match status {
+                Ok(s) if s.success() => ControlResponse { success: true, message: format!("Brightness up {}%", pct) },
+                Ok(_) => ControlResponse { success: false, message: "brightnessctl failed".into() },
+                Err(_) => ControlResponse { success: false, message: "brightnessctl not found".into() },
+            }
+        }
+        "brightness_down" => {
+            let step = action.value.as_deref().unwrap_or("10%");
+            let pct = match validate_percent_value(step) {
+                Ok(v) => v,
+                Err(e) => return ControlResponse { success: false, message: e },
+            };
+            let arg = format!("-{}%", pct);
+            let status = std::process::Command::new("brightnessctl")
+                .args(["set", &arg])
+                .status();
+            match status {
+                Ok(s) if s.success() => ControlResponse { success: true, message: format!("Brightness down {}%", pct) },
+                Ok(_) => ControlResponse { success: false, message: "brightnessctl failed".into() },
+                Err(_) => ControlResponse { success: false, message: "brightnessctl not found".into() },
+            }
+        }
+        "brightness_set" => {
+            let level = action.value.as_deref().unwrap_or("50%");
+            let pct = match validate_percent_value(level) {
+                Ok(v) => v,
+                Err(e) => return ControlResponse { success: false, message: e },
+            };
+            let arg = format!("{}%", pct);
+            let status = std::process::Command::new("brightnessctl")
+                .args(["set", &arg])
+                .status();
+            match status {
+                Ok(s) if s.success() => ControlResponse { success: true, message: format!("Brightness set to {}%", pct) },
+                Ok(_) => ControlResponse { success: false, message: "brightnessctl failed".into() },
+                Err(_) => ControlResponse { success: false, message: "brightnessctl not found".into() },
+            }
+        }
+        "mic_mute_toggle" => {
+            let status = std::process::Command::new("pactl")
+                .args(["set-source-mute", "@DEFAULT_SOURCE@", "toggle"])
+                .status();
+            match status {
+                Ok(s) if s.success() => ControlResponse { success: true, message: "Mic mute toggled".into() },
+                Ok(_) => ControlResponse { success: false, message: "pactl failed".into() },
+                Err(_) => ControlResponse { success: false, message: "pactl not found".into() },
+            }
+        }
+        "lock" => {
+            // Try multiple lockers
+            let lockers = [("loginctl", vec!["lock-session"]), ("gnome-screensaver-command", vec!["-l"]), ("dm-tool", vec!["lock"]), ("slock", vec![]), ("i3lock", vec![])];
+            for (cmd, args) in lockers {
+                if std::process::Command::new(cmd).args(&args).status().map(|s| s.success()).unwrap_or(false) {
+                    return ControlResponse { success: true, message: format!("Locked via {}", cmd) };
+                }
+            }
+            ControlResponse { success: false, message: "No screen locker found".into() }
+        }
+        "sleep" => {
+            let status = std::process::Command::new("systemctl")
+                .args(["suspend"])
+                .status();
+            match status {
+                Ok(s) if s.success() => ControlResponse { success: true, message: "Sleep initiated".into() },
+                Ok(_) => ControlResponse { success: false, message: "systemctl suspend failed".into() },
+                Err(_) => ControlResponse { success: false, message: "systemctl not found".into() },
+            }
+        }
+        "hibernate" => {
+            let status = std::process::Command::new("systemctl")
+                .args(["hibernate"])
+                .status();
+            match status {
+                Ok(s) if s.success() => ControlResponse { success: true, message: "Hibernate initiated".into() },
+                Ok(_) => ControlResponse { success: false, message: "systemctl hibernate failed".into() },
+                Err(_) => ControlResponse { success: false, message: "systemctl not found".into() },
+            }
+        }
+        "bluetooth_toggle" => {
+            let status = std::process::Command::new("rfkill")
+                .args(["toggle", "bluetooth"])
+                .status();
+            match status {
+                Ok(s) if s.success() => ControlResponse { success: true, message: "Bluetooth toggled".into() },
+                Ok(_) => ControlResponse { success: false, message: "rfkill failed".into() },
+                Err(_) => ControlResponse { success: false, message: "rfkill not found".into() },
+            }
+        }
+        "keyboard_backlight_up" => {
+            let status = std::process::Command::new("brightnessctl")
+                .args(["-d", "*::kbd_backlight", "set", "+10%"])
+                .status();
+            match status {
+                Ok(s) if s.success() => ControlResponse { success: true, message: "Keyboard backlight up".into() },
+                Ok(_) => ControlResponse { success: false, message: "brightnessctl failed (no keyboard backlight?)".into() },
+                Err(_) => ControlResponse { success: false, message: "brightnessctl not found".into() },
+            }
+        }
+        "keyboard_backlight_down" => {
+            let status = std::process::Command::new("brightnessctl")
+                .args(["-d", "*::kbd_backlight", "set", "10%-"])
+                .status();
+            match status {
+                Ok(s) if s.success() => ControlResponse { success: true, message: "Keyboard backlight down".into() },
+                Ok(_) => ControlResponse { success: false, message: "brightnessctl failed (no keyboard backlight?)".into() },
+                Err(_) => ControlResponse { success: false, message: "brightnessctl not found".into() },
+            }
+        }
+        "media_play_pause" => {
+            let status = std::process::Command::new("playerctl")
+                .args(["play-pause"])
+                .status();
+            match status {
+                Ok(s) if s.success() => ControlResponse { success: true, message: "Play/Pause".into() },
+                Ok(_) => ControlResponse { success: false, message: "playerctl failed (no player?)".into() },
+                Err(_) => ControlResponse { success: false, message: "playerctl not found".into() },
+            }
+        }
+        "media_next" => {
+            let status = std::process::Command::new("playerctl")
+                .args(["next"])
+                .status();
+            match status {
+                Ok(s) if s.success() => ControlResponse { success: true, message: "Next track".into() },
+                Ok(_) => ControlResponse { success: false, message: "playerctl failed".into() },
+                Err(_) => ControlResponse { success: false, message: "playerctl not found".into() },
+            }
+        }
+        "media_prev" => {
+            let status = std::process::Command::new("playerctl")
+                .args(["previous"])
+                .status();
+            match status {
+                Ok(s) if s.success() => ControlResponse { success: true, message: "Previous track".into() },
+                Ok(_) => ControlResponse { success: false, message: "playerctl failed".into() },
+                Err(_) => ControlResponse { success: false, message: "playerctl not found".into() },
+            }
+        }
+        _ => ControlResponse { success: false, message: format!("Unknown action: {}", action.action) },
+    }
 }
 
 // ==================== App State ====================
@@ -520,6 +843,31 @@ async fn api_services(State(_state): State<Arc<AppState>>) -> impl IntoResponse 
     axum::Json(get_services())
 }
 
+async fn api_control(
+    State(_state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    axum::Json(action): axum::Json<ControlAction>,
+) -> impl IntoResponse {
+    // CSRF protection: require custom header (SPA pattern)
+    if !headers.contains_key("x-requested-with") && !headers.contains_key("x-csrf-token") {
+        return axum::Json(ControlResponse {
+            success: false,
+            message: "Missing required header (X-Requested-With or X-CSRF-Token)".into(),
+        });
+    }
+
+    // Validate action against allowlist
+    if !validate_action(&action.action) {
+        return axum::Json(ControlResponse {
+            success: false,
+            message: format!("Invalid action: {}", action.action),
+        });
+    }
+
+    let result = execute_control(&action);
+    axum::Json(result)
+}
+
 // ==================== Main ====================
 
 #[tokio::main]
@@ -532,7 +880,7 @@ async fn main() -> anyhow::Result<()> {
     let mut sys = System::new_all();
     sys.refresh_all();
     let disks = Disks::new_with_refreshed_list();
-    let mut networks = Networks::new_with_refreshed_list();
+    let networks = Networks::new_with_refreshed_list();
     
     let (tx, _rx) = broadcast::channel(100);
     
@@ -559,13 +907,18 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/ports", get(api_ports))
         .route("/api/processes", get(api_processes))
         .route("/api/services", get(api_services))
+        .route("/api/control", post(api_control))
         .nest_service("/static", get_service(ServeDir::new("static")).handle_error(|_| async {
             (StatusCode::NOT_FOUND, "Not found")
         }))
         .route("/", get(|| async { Html(include_str!("../static/index.html")) }))
         .with_state(state);
     
-    let addr = SocketAddr::from(([127, 0, 0, 1], 8080));
+    let bind_addr = std::env::var("DASHBOARD_BIND_ADDR")
+        .ok()
+        .and_then(|s| s.parse::<IpAddr>().ok())
+        .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    let addr = SocketAddr::from((bind_addr, 8080));
     info!("Laptop Dashboard (Rust) listening on http://{}", addr);
     
     let listener = tokio::net::TcpListener::bind(addr).await?;

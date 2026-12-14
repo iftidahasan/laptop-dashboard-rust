@@ -15,6 +15,7 @@ class Dashboard {
         this.connectWS();
         this.setupTabs();
         this.setupFilters();
+        this.setupControlButtons();
     }
 
     initCharts() {
@@ -51,8 +52,9 @@ class Dashboard {
     }
 
     connectWS() {
-        this.ws = new WebSocket('ws://127.0.0.1:8080/ws');
-        
+        const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+        this.ws = new WebSocket(`${wsProto}//${location.host}/ws`);
+
         this.ws.onopen = () => {
             console.log('WS connected');
             this.updateWSStatus(true);
@@ -149,10 +151,13 @@ class Dashboard {
         document.getElementById('ram-total').textContent = this.formatBytes(r.memory_total_mb * 1024 * 1024);
         document.getElementById('disk-used').textContent = this.formatBytes(r.disk_used_gb * 1024 * 1024 * 1024);
         document.getElementById('disk-total').textContent = this.formatBytes(r.disk_total_gb * 1024 * 1024 * 1024);
-        
-        document.getElementById('net-up').textContent = this.formatSpeed(r.net_sent_mb_s);
-        document.getElementById('net-down').textContent = this.formatSpeed(r.net_recv_mb_s);
-        document.getElementById('net-total').textContent = `↑ ${this.formatSpeed(r.net_sent_mb_s)} ↓ ${this.formatSpeed(r.net_recv_mb_s)}`;
+
+        // Backend sends MB/s, convert to bytes/s for display
+        const upBytes = r.net_sent_mb_s * 1024 * 1024;
+        const downBytes = r.net_recv_mb_s * 1024 * 1024;
+        document.getElementById('net-up').textContent = this.formatSpeed(upBytes);
+        document.getElementById('net-down').textContent = this.formatSpeed(downBytes);
+        document.getElementById('net-total').textContent = `↑ ${this.formatSpeed(upBytes)} ↓ ${this.formatSpeed(downBytes)}`;
 
         // Update charts
         this.addPoint('cpu', r.cpu_percent);
@@ -297,6 +302,64 @@ class Dashboard {
 
     formatSpeed(bytesPerSec) {
         return this.formatBytes(bytesPerSec) + '/s';
+    }
+
+    async sendControl(action, value) {
+        try {
+            const response = await fetch('/api/control', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-Requested-With': 'fetch'
+                },
+                body: JSON.stringify({ action, value })
+            });
+            const result = await response.json();
+            
+            // Special handling for display_status - show in dedicated status div
+            if (action === 'display_status' && result.success) {
+                this.showDisplayStatus(result.message);
+            } else {
+                this.showToast(result.message, result.success ? 'success' : 'error');
+            }
+        } catch (e) {
+            this.showToast('Control request failed: ' + e.message, 'error');
+        }
+    }
+
+    showToast(message, type = 'info') {
+        const toast = document.getElementById('ctrl-toast');
+        toast.textContent = message;
+        toast.className = 'fixed bottom-4 right-4 z-50 px-4 py-3 rounded border transition-all duration-300';
+        if (type === 'success') {
+            toast.classList.add('bg-[var(--green)]', 'border-[var(--green)]', 'text-black');
+        } else if (type === 'error') {
+            toast.classList.add('bg-[var(--red)]', 'border-[var(--red)]', 'text-white');
+        } else {
+            toast.classList.add('bg-[var(--accent)]', 'border-[var(--accent)]', 'text-white');
+        }
+        toast.classList.remove('hidden');
+        setTimeout(() => toast.classList.add('hidden'), 3000);
+    }
+
+    showDisplayStatus(message) {
+        const statusDiv = document.getElementById('display-status');
+        if (statusDiv) {
+            statusDiv.textContent = message;
+            statusDiv.classList.remove('hidden');
+            // Auto-hide after 5 seconds
+            setTimeout(() => statusDiv.classList.add('hidden'), 5000);
+        }
+    }
+
+    setupControlButtons() {
+        document.querySelectorAll('.ctrl-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const action = btn.dataset.action;
+                const value = btn.dataset.value;
+                this.sendControl(action, value);
+            });
+        });
     }
 }
 
