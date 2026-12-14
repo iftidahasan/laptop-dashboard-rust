@@ -237,7 +237,7 @@ Typical release binary: **~3 MB**, RSS: **~15-25 MB** at runtime.
 |-------|-----|
 | `Permission denied` reading `/proc/net/tcp` | Run as same user (not root needed) |
 | Docker list empty | Add user to `docker` group: `sudo usermod -aG docker $USER` |
-| No temperatures | `sysinfo` 0.30 doesn't expose `components()` on all kernels |
+| No temperatures | Not wired up — `sysinfo::Components` is available behind the default `component` feature |
 | Port PID always 0 | Requires `/proc/*/fd` scanning (procfs crate) — PR welcome |
 | WS disconnects on tab switch | Browser throttles background tabs — use `visibilitychange` to reconnect |
 

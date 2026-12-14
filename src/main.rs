@@ -8,9 +8,11 @@ use axum::{
     routing::{get, get_service, post},
     Router,
 };
+use anyhow::Context;
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use std::{
+    ffi::OsString,
     net::{IpAddr, Ipv4Addr, SocketAddr},
     sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -455,8 +457,8 @@ impl Default for Counters {
 // ==================== Collectors ====================
 
 fn get_system_info(sys: &System) -> SystemInfo {
-    let uptime = System::uptime();
-    let boot_time = System::boot_time();
+    let uptime = System::uptime().unwrap_or(0);
+    let boot_time = System::boot_time().unwrap_or(0);
     SystemInfo {
         hostname: System::host_name().unwrap_or_default(),
         kernel: System::kernel_version().unwrap_or_default(),
@@ -466,9 +468,20 @@ fn get_system_info(sys: &System) -> SystemInfo {
         uptime_human: human_uptime(uptime),
         boot_time,
         cpu_count: sys.cpus().len(),
-        cpu_count_physical: sys.physical_core_count().unwrap_or(0),
+        cpu_count_physical: System::physical_core_count().unwrap_or(0),
         memory_total_gb: sys.total_memory() as f32 / 1024.0 / 1024.0 / 1024.0,
     }
+}
+
+// Join a process command line into a single, length-capped string.
+fn cmdline_short(cmd: &[OsString]) -> String {
+    cmd.iter()
+        .map(|s| s.to_string_lossy())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(200)
+        .collect()
 }
 
 fn human_uptime(seconds: u64) -> String {
@@ -537,9 +550,9 @@ fn get_ports(sys: &System) -> Vec<PortInfo> {
         if let Some(pid) = find_pid_for_port(port.port, &port.protocol) {
             port.pid = pid.as_u32();
             if let Some(proc) = sys.process(pid) {
-                port.process_name = proc.name().to_string();
-                port.username = proc.user_id().map(|id| id.to_string()).unwrap_or_default();
-                port.command = proc.cmd().join(" ").chars().take(200).collect();
+                port.process_name = proc.name().to_string_lossy().into_owned();
+                port.username = proc.user_id().map(|id| format!("{}", **id)).unwrap_or_default();
+                port.command = cmdline_short(proc.cmd());
             }
         }
     }
@@ -568,12 +581,12 @@ fn get_processes(sys: &System) -> Vec<ProcessInfo> {
         .values()
         .map(|p| ProcessInfo {
             pid: p.pid().as_u32(),
-            name: p.name().to_string(),
+            name: p.name().to_string_lossy().into_owned(),
             cpu_percent: p.cpu_usage(),
             memory_percent: p.memory() as f32 / sys.total_memory() as f32 * 100.0,
             memory_mb: p.memory() as f32 / 1024.0 / 1024.0,
-            username: p.user_id().map(|id| id.to_string()).unwrap_or_default(),
-            cmdline: p.cmd().join(" ").chars().take(200).collect(),
+            username: p.user_id().map(|id| format!("{}", **id)).unwrap_or_default(),
+            cmdline: cmdline_short(p.cmd()),
             status: format!("{:?}", p.status()),
         })
         .collect();
@@ -595,8 +608,8 @@ fn get_resources(
 ) -> ResourceSnapshot {
     sys.refresh_all();
     
-    let cpu_percent = sys.global_cpu_info().cpu_usage();
-    let cpu_per_core: Vec<f32> = sys.cpus().iter().map(|c| c.cpu_usage()).collect();
+    let cpu_percent = sys.global_cpu_usage();
+    let cpu_per_core: Vec<f32> = sys.cpus().iter().map(|c| c.usage()).collect();
     
     let mem_used = sys.used_memory();
     let mem_total = sys.total_memory();
@@ -604,7 +617,7 @@ fn get_resources(
     
     let mut disk_used = 0u64;
     let mut disk_total = 0u64;
-    for disk in disks.list() {
+    for disk in disks.iter() {
         disk_used += disk.total_space() - disk.available_space();
         disk_total += disk.total_space();
     }
@@ -612,7 +625,7 @@ fn get_resources(
         disk_used as f32 / disk_total as f32 * 100.0
     } else { 0.0 };
     
-    networks.refresh();
+    networks.refresh(true);
     let (mut sent, mut recv) = (0u64, 0u64);
     for (_, data) in networks.iter() {
         sent += data.transmitted();
@@ -640,7 +653,7 @@ fn get_resources(
         )
     } else { (0.0, 0.0, 0.0) };
     
-    // Temperatures - sysinfo 0.30 doesn't have components() on System
+    // Temperatures - available via sysinfo::Components, not wired up here
     let temperatures = std::collections::HashMap::new();
     
     ResourceSnapshot {
@@ -728,7 +741,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>) {
         let mut prev_net = state.prev_net.lock().await;
         
         sys.refresh_all();
-        disks.refresh();
+        disks.refresh(true);
         
         let init = InitData {
             system: get_system_info(&sys),
@@ -738,7 +751,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>) {
             services: get_services(),
         };
         
-        if socket.send(Message::Text(serde_json::to_string(&WsMessage::Init(init)).unwrap())).await.is_err() {
+        if socket.send(Message::Text(serde_json::to_string(&WsMessage::Init(init)).unwrap().into())).await.is_err() {
             return;
         }
     }
@@ -749,7 +762,7 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>) {
     // Spawn task to forward broadcast messages to this socket
     let mut send_task = tokio::spawn(async move {
         while let Ok(msg) = rx.recv().await {
-            if sender.send(Message::Text(serde_json::to_string(&msg).unwrap())).await.is_err() {
+            if sender.send(Message::Text(serde_json::to_string(&msg).unwrap().into())).await.is_err() {
                 break;
             }
         }
@@ -783,7 +796,7 @@ async fn start_broadcast(state: Arc<AppState>) {
         let mut counters = state.counters.lock().await;
         
         sys.refresh_all();
-        disks.refresh();
+        disks.refresh(true);
         
         // Resources every 5s
         let resources = get_resources(&mut sys, &disks, &mut networks, &mut prev_net);
@@ -825,7 +838,7 @@ async fn api_resources(State(state): State<Arc<AppState>>) -> impl IntoResponse 
     let mut networks = state.networks.lock().await;
     let mut prev_net = state.prev_net.lock().await;
     sys.refresh_all();
-    disks.refresh();
+    disks.refresh(true);
     axum::Json(get_resources(&mut sys, &disks, &mut networks, &mut prev_net))
 }
 
@@ -877,10 +890,10 @@ async fn main() -> anyhow::Result<()> {
         .init();
     
     // Initialize sysinfo
-    let mut sys = System::new_all();
+    let mut sys = System::new_all().context("failed to initialize sysinfo")?;
     sys.refresh_all();
-    let disks = Disks::new_with_refreshed_list();
-    let networks = Networks::new_with_refreshed_list();
+    let disks = Disks::new_with_refreshed_list().context("failed to list disks")?;
+    let networks = Networks::new_with_refreshed_list().context("failed to list network interfaces")?;
     
     let (tx, _rx) = broadcast::channel(100);
     

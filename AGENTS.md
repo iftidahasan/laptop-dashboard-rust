@@ -119,24 +119,27 @@ asyncio.run(t())
 
 ## Dependencies (Cargo.toml)
 ```toml
-axum = { version = "0.7", features = ["ws", "json"] }
-tokio = { version = "1.38", features = ["full"] }
-sysinfo = "0.30"
+axum = { version = "0.8", features = ["ws", "json"] }
+tokio = { version = "1.54", features = ["full"] }
+sysinfo = "0.40"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-tower-http = { version = "0.5", features = ["fs"] }
+tower-http = { version = "0.7", features = ["fs", "cors"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 futures-util = "0.3"
-uuid = { version = "1.7", features = ["v4", "serde"] }
+uuid = { version = "1.29", features = ["v4", "serde"] }
 anyhow = "1.0"
 ```
 
 ## Porting Notes
-- **sysinfo 0.30 API**: `System::new_all()`, `refresh_all()`, `global_cpu_info().cpu_usage()`, `Disks::new_with_refreshed_list()`, `Networks::new_with_refreshed_list()`
-- **No `components()`** on System in 0.30 — temperatures not available
-- **Process names**: `proc.name()` returns `&str` (not `OsStr`)
-- **Network rates**: Calculate delta from `Networks::iter().transmitted()/received()`
+- **sysinfo 0.40 API**: constructors and static getters are fallible — `System::new_all()?`, `System::host_name()?`, `System::physical_core_count()?`, `Disks::new_with_refreshed_list()?`, `Networks::new_with_refreshed_list()?`
+- **CPU usage**: `sys.global_cpu_usage()` and `cpu.usage()` (the old `global_cpu_info()` / `cpu_usage()` names are gone)
+- **Disks/Networks**: both refresh with a bool — `disks.refresh(true)`, `networks.refresh(true)` (drop removed entries); `Disks` derefs to `[Disk]`, so iterate with `disks.iter()` (no `list()`)
+- **Process names/cmdlines**: `proc.name()` is `&OsStr` and `proc.cmd()` is `&[OsString]` — use `.to_string_lossy()`; `proc.user_id()` returns `Uid`, which derefs to `u32` and has no `Display`
+- **Temperatures**: `sysinfo::Components` still exists (default `component` feature) but is not wired up in this project
+- **Network rates**: Calculate delta from `NetworkData::transmitted()/received()`
+- **axum 0.8**: `Message::Text` takes `Utf8Bytes` — pass `json.into()`; `MethodRouter::handle_error` still exists
 
 ## Git Workflow
 ```bash
