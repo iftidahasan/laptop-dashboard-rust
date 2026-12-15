@@ -1,7 +1,7 @@
 # AGENTS.md — Instructions for AI Agents Working on This Repo
 
 ## Project Overview
-**Laptop System Dashboard** — Real-time Linux system monitor. Single Rust binary (~3.7MB stripped), Axum + sysinfo + tokio. WebSocket live updates. Static SPA (custom CSS, vanilla JS, vendored Chart.js) with 11 tabs: Charts, Processes, Ports, Services, Sensors, Battery, Disks, Network, Logs, System, Control.
+**Laptop System Dashboard** — Real-time Linux system monitor. Single Rust binary (~3.7MB stripped), Axum + sysinfo + tokio. WebSocket live updates. Static SPA (custom CSS, vanilla JS, vendored Chart.js) with 12 tabs: Charts, Processes, Ports, Services, Apps, Sensors, Battery, Disks, Network, Logs, System, Control.
 
 ## Critical Rules
 
@@ -45,7 +45,7 @@ a lock across a WebSocket send.
 ### WebSocket Protocol
 ```
 Client → Server: (nothing, just keep alive)
-Server → Client: { "type": "Init|Resources|Ports|Processes|Services|Sensors|Battery|Disks|Network|SystemDetails", "data": ... }
+Server → Client: { "type": "Init|Resources|Ports|Processes|Services|Apps|Sensors|Battery|Disks|Network|SystemDetails", "data": ... }
 ```
 Message types are **tagged enums** — add new variants to `WsMessage` enum and
 include the payload in `InitData`.
@@ -60,6 +60,7 @@ include the payload in `InitData`.
 | Sensors | `% 3` | 15s |
 | Disks | `% 6` | 30s |
 | Services | `% 6` | 30s |
+| Apps | `% 2` | 10s |
 | Battery | `% 6` | 30s |
 
 ## Common Tasks
@@ -89,6 +90,12 @@ async fn api_xxx(State(state): State<Arc<AppState>>) -> impl IntoResponse {
 }
 ```
 For POST endpoints, take `headers: HeaderMap` and reject unless `csrf_ok(&headers)`.
+
+### Add a Hosted App
+1. Create a **user** unit in `~/.config/systemd/user/<name>.service` (`WantedBy=default.target`)
+2. Add an `AppDef` entry to `APP_REGISTRY` in `src/main.rs` (id, name, description, unit, port, exposure, allow_stop)
+3. The Apps tab picks it up automatically — status, CPU/RAM/uptime, start/stop/restart, autostart
+4. Never accept arbitrary unit names: actions are resolved through `APP_REGISTRY` only
 
 ## Testing Commands
 ```bash
@@ -158,6 +165,7 @@ anyhow = "1.0"
 - **Process names/cmdlines**: `proc.name()` is `&OsStr` and `proc.cmd()` is `&[OsString]` — use `.to_string_lossy()`; `proc.user_id()` returns `Uid`, which derefs to `u32` and has no `Display`
 - **Temperatures**: `sysinfo::Components` still exists (default `component` feature) but is not wired up in this project
 - **Network rates**: Calculate delta from `NetworkData::transmitted()/received()`
+- **Process CPU**: do not trust `Process::cpu_usage()` directly. When a refresh takes longer than sysinfo's 200 ms CPU window, its internal double refresh divides a 5 s process delta by a ~0.2 s CPU delta and spikes to `cores × 100`. `get_processes`/`unit_usage` derive the rate from `accumulated_cpu_time()` deltas and `AppState.sampled_at` (the snapshot time) instead. Keep `sampled_at` updated wherever `get_resources` refreshes sysinfo.
 - **axum 0.8**: `Message::Text` takes `Utf8Bytes` — pass `json.into()`; `MethodRouter::handle_error` still exists
 
 ## Git Workflow
@@ -226,6 +234,13 @@ systemctl --user disable laptop-dashboard.service
 - Binds to `0.0.0.0:8080` — reachable via loopback, Tailscale, and LAN
 - Remote/phone access is the point; no auth, so keep it on a trusted tailnet
   or firewall the port (`sudo ufw allow from 100.64.0.0/10 to any port 8080`)
+
+**Hosted app units** (managed by the Apps tab): `laptop-dashboard.service`,
+`asf-erp-web.service`, `asf-erp-ngrok.service`, `9remote.service`,
+`hermes-gateway.service`, `texrp-preview.service`, `freeflow.service` — all in
+`~/.config/systemd/user/`. The ngrok token lives in
+`~/.config/asf-erp/ngrok.env` (mode `600`, loaded via `EnvironmentFile=`), not
+in a world-readable unit file.
 
 **To run across reboots without login:**
 ```bash

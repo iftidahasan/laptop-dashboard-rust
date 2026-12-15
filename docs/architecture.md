@@ -92,7 +92,7 @@ laptop-dashboard-rust/
 ├── src/
 │   └── main.rs                  # Backend: collectors, WS, REST, control
 ├── static/
-│   ├── index.html               # SPA shell (11 tabs, modals)
+│   ├── index.html               # SPA shell (12 tabs, modals)
 │   ├── app.css                  # Themes, layout, components, responsive rules
 │   ├── dashboard.js             # WS client, charts, tables, settings, palette
 │   ├── api-docs.html            # Rendered OpenAPI endpoint list (/api/docs)
@@ -119,6 +119,7 @@ the working directory changes.
 | Processes | sysinfo + `/proc/<pid>` | WS 10 s |
 | Ports | `/proc/net/*` + fd→PID map | WS 15 s |
 | Services | `systemctl`, `docker ps` | WS 30 s |
+| Apps | `systemctl --user`, cgroup procs, tunnel admin API | WS 10 s |
 | Sensors | `Components`, `/sys/class/hwmon`, GPU CLIs | WS 15 s |
 | Battery | `/sys/class/power_supply`, platform_profile, governor | WS 30 s |
 | Disks | sysinfo `Disks`, `/proc/diskstats`, `/proc/mounts`, `df -i` | WS 30 s |
@@ -137,6 +138,7 @@ the working directory changes.
 | GET | `/api/ports` | `PortInfo[]` |
 | GET | `/api/processes` | `ProcessInfo[]` |
 | GET | `/api/services` | `ServiceInfo[]` |
+| GET | `/api/apps` | `AppInfo[]` |
 | GET | `/api/sensors` | `SensorsSnapshot` |
 | GET | `/api/battery` | `BatterySnapshot` |
 | GET | `/api/disks` | `DiskInfo[]` |
@@ -149,6 +151,7 @@ the working directory changes.
 | POST | `/api/control` | `ControlResponse` |
 | POST | `/api/process/kill` | `ControlResponse` |
 | POST | `/api/service/action` | `ControlResponse` |
+| POST | `/api/apps/action` | `ControlResponse` |
 
 ### WebSocket `/ws`
 

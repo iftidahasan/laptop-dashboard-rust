@@ -126,6 +126,14 @@
 - [x] Environment variables (filtered)
 - [x] Installed packages count (dpkg/rpm/pacman)
 
+### 3.6 Hosted Apps Tab
+- [x] Registry of user-level systemd apps (dashboard, AsfErp, tunnel, 9Remote, Hermes, TexRP, Freeflow)
+- [x] Live status, cgroup CPU/RAM, uptime, listening port
+- [x] Start / stop / restart with confirmation
+- [x] Autostart on boot toggle (`systemctl --user enable/disable`)
+- [x] Public URL hint from ngrok / Cloudflare quick tunnel when available
+- [x] Single-column cards with 36 px touch targets at 360 px wide
+
 ---
 
 ## Phase 4: Advanced Features (Week 4-5)
@@ -156,7 +164,7 @@
 
 ### 4.5 Keyboard Shortcuts & Command Palette
 - [x] Global shortcuts (Ctrl+K command palette)
-- [x] Tab switching (1-9)
+- [x] Tab switching (1-9, 0)
 - [x] Quick actions (lock, sleep, toggle theme)
 - [x] Help overlay (?)
 

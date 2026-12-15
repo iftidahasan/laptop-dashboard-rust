@@ -705,6 +705,103 @@ mark { background: var(--yellow-soft); color: inherit; border-radius: 2px; paddi
 .tile-value { font-family: var(--font-mono); font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .tile-sub { font-size: 10px; color: var(--text-muted); font-family: var(--font-mono); }
 
+/* ---------- Hosted apps ---------- */
+.app-hint { margin: -2px 0 0; }
+.app-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+    gap: var(--space-3);
+}
+.app-card {
+    min-width: 0;
+    background: var(--bg-inset);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    padding: var(--space-3);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    transition: border-color 0.15s;
+}
+.app-card:hover { border-color: var(--border-strong); }
+.app-card[data-status="active"] { border-left-color: var(--green); }
+.app-card[data-status="failed"] { border-left-color: var(--red); }
+.app-card[data-status="activating"],
+.app-card[data-status="deactivating"] { border-left-color: var(--yellow); }
+.app-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.app-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.app-name { font-size: 14px; font-weight: 600; }
+.app-port {
+    flex: none;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-muted);
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 1px 7px;
+}
+.app-port.is-up {
+    color: var(--cyan);
+    border-color: color-mix(in srgb, var(--cyan) 35%, transparent);
+}
+.app-desc { font-size: 12px; color: var(--text-muted); }
+.app-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.app-metrics > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.app-metrics span,
+.app-access span {
+    font-size: 10px;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+}
+.app-metrics b,
+.app-access b {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.app-access {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    margin-top: -4px;
+    min-width: 0;
+}
+.app-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    border-top: 1px solid var(--border);
+    padding-top: 10px;
+    margin-top: auto;
+}
+.app-unit {
+    min-width: 0;
+    max-width: 100%;
+    font-size: 10px;
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.app-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-left: auto; }
+.app-actions .btn { min-height: 30px; text-decoration: none; }
+.app-empty {
+    grid-column: 1 / -1;
+    padding: 28px;
+    text-align: center;
+    color: var(--text-muted);
+    border: 1px dashed var(--border);
+    border-radius: var(--radius-sm);
+}
+
 .battery-hero {
     display: grid;
     grid-template-columns: 160px 1fr;
@@ -1077,6 +1174,12 @@ mark { background: var(--yellow-soft); color: inherit; border-radius: 2px; paddi
     #control-grid .flex { flex-wrap: wrap; }
     #control-grid .btn { flex: 1 1 84px; }
     #control-grid > .card > .btn { width: 100%; }
+
+    .app-grid { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+    .app-card { padding: 12px; }
+    .app-foot { flex-direction: column; align-items: stretch; }
+    .app-actions { width: 100%; margin-left: 0; }
+    .app-actions .btn { flex: 1 1 auto; min-height: 36px; }
 
     #processes-table, #ports-table, #services-table,
     #processes-table tbody, #ports-table tbody, #services-table tbody {

@@ -43,6 +43,7 @@ curl -s -X POST http://127.0.0.1:8080/api/process/kill \
 | GET | `/api/ports` | `PortInfo[]` |
 | GET | `/api/processes` | `ProcessInfo[]` |
 | GET | `/api/services` | `ServiceInfo[]` |
+| GET | `/api/apps` | `AppInfo[]` |
 | GET | `/api/sensors` | `SensorsSnapshot` |
 | GET | `/api/battery` | `BatterySnapshot` |
 | GET | `/api/disks` | `DiskInfo[]` |
@@ -55,6 +56,7 @@ curl -s -X POST http://127.0.0.1:8080/api/process/kill \
 | POST | `/api/control` | `ControlResponse` |
 | POST | `/api/process/kill` | `ControlResponse` |
 | POST | `/api/service/action` | `ControlResponse` |
+| POST | `/api/apps/action` | `ControlResponse` |
 
 ---
 
@@ -161,6 +163,11 @@ Listening TCP sockets plus bound UDP sockets, enriched with the owning process.
 
 Top 100 processes by combined CPU and memory usage.
 
+`cpu_percent` follows `top(1)` semantics: 100% is one fully busy core, so a
+multi-threaded process can report up to `cores × 100`. Rates are measured
+between system snapshots, so repeated reads of the same snapshot return the
+same value.
+
 ```json
 [
   {
@@ -199,6 +206,42 @@ Active systemd units + Docker containers.
   }
 ]
 ```
+
+---
+
+## GET `/api/apps`
+
+Hosted apps from `APP_REGISTRY` with systemd status, cgroup usage and autostart
+state. Only registry entries are returned; the endpoint does not enumerate
+arbitrary units.
+
+```json
+[
+  {
+    "id": "asf-erp",
+    "name": "AsfErp",
+    "description": "Flask ERP and POS web app",
+    "unit": "asf-erp-web.service",
+    "status": "active",
+    "enabled": true,
+    "enableable": true,
+    "listening": true,
+    "port": 5000,
+    "exposure": "Tailnet + LAN",
+    "pid": 1225179,
+    "cpu_percent": 0.4,
+    "memory_mb": 92.5,
+    "uptime_seconds": 3720,
+    "public_url": null,
+    "allow_stop": true
+  }
+]
+```
+
+`status` is the systemd `ActiveState` (`active`, `inactive`, `failed`, …).
+`cpu_percent` and `memory_mb` are summed across the unit's cgroup, with the
+same `top(1)` CPU semantics as `/api/processes`.
+`public_url` is filled from the local tunnel admin API when one is available.
 
 ---
 
@@ -384,6 +427,28 @@ system units, so privilege errors are returned in `message`.
 
 ---
 
+## POST `/api/apps/action`
+
+Lifecycle control for a hosted app. The app `id` must exist in `APP_REGISTRY`.
+
+```json
+{ "id": "asf-erp", "action": "restart" }
+```
+
+| Action | Effect |
+|--------|--------|
+| `start` | `systemctl --user start <unit>` |
+| `stop` | `systemctl --user stop <unit>` (rejected for the dashboard itself) |
+| `restart` | `systemctl --user restart <unit>` |
+| `enable` | enable autostart on boot |
+| `disable` | disable autostart |
+
+Requires `X-Requested-With` or `X-CSRF-Token`. Returns
+`{ "success": true, "message": "Restarted AsfErp" }` or an error message with
+systemctl output.
+
+---
+
 ## POST `/api/control`
 
 ```json
@@ -465,6 +530,7 @@ drops dead connections and the frontend reconnects with exponential backoff.
 | `Ports` | `PortInfo[]` | 15 s |
 | `Sensors` | `SensorsSnapshot` | 15 s |
 | `Services` | `ServiceInfo[]` | 30 s |
+| `Apps` | `AppInfo[]` | 10 s |
 | `Battery` | `BatterySnapshot` | 30 s |
 | `Disks` | `DiskInfo[]` | 30 s |
 | `SystemDetails` | `SystemDetails` | Init only (REST refresh available) |
@@ -479,6 +545,7 @@ drops dead connections and the frontend reconnects with exponential backoff.
   "ports": [ "...PortInfo" ],
   "processes": [ "...ProcessInfo" ],
   "services": [ "...ServiceInfo" ],
+  "apps": [ "...AppInfo" ],
   "sensors": { "...SensorsSnapshot" },
   "battery": { "...BatterySnapshot" },
   "disks": [ "...DiskInfo" ],

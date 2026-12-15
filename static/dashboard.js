@@ -7,7 +7,7 @@
 const $ = (id) => document.getElementById(id);
 const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
 
-const TABS = ['charts', 'processes', 'ports', 'services', 'sensors', 'battery', 'disks', 'network', 'logs', 'system', 'control'];
+const TABS = ['charts', 'processes', 'ports', 'services', 'apps', 'sensors', 'battery', 'disks', 'network', 'logs', 'system', 'control'];
 const DEFAULT_SETTINGS = {
     theme: 'auto',
     width: 'wide',
@@ -136,6 +136,7 @@ class Dashboard {
             ports: [],
             processes: [],
             services: [],
+            apps: [],
             sensors: null,
             battery: null,
             disks: [],
@@ -242,6 +243,7 @@ class Dashboard {
         this.setupControlButtons();
         this.setupChartControls();
         this.setupLogControls();
+        this.setupApps();
         this.initCharts();
         const resizeCharts = () => Object.values(this.charts).forEach((chart) => chart?.resize());
         window.addEventListener('resize', debounce(resizeCharts, 150), { passive: true });
@@ -380,6 +382,10 @@ class Dashboard {
                 this.state.services = message.data || [];
                 this.renderServices();
                 break;
+            case 'Apps':
+                this.state.apps = message.data || [];
+                this.renderApps();
+                break;
             case 'Sensors':
                 this.state.sensors = message.data;
                 this.renderSensors();
@@ -421,10 +427,12 @@ class Dashboard {
         this.state.ports = data.ports || [];
         this.state.processes = data.processes || [];
         this.state.services = data.services || [];
+        this.state.apps = data.apps || [];
         this.state.disks = data.disks || [];
         this.renderPorts();
         this.renderProcesses();
         this.renderServices();
+        this.renderApps();
         this.renderSensors();
         this.renderBattery();
         this.renderDisks();
@@ -1332,6 +1340,124 @@ class Dashboard {
         }
     }
 
+    /* ---------------- Hosted Apps ---------------- */
+
+    setupApps() {
+        $('apps-refresh').addEventListener('click', () => this.refreshApps(true));
+        $('app-grid').addEventListener('click', (event) => {
+            const button = event.target.closest('[data-app-action]');
+            if (!button) return;
+            const app = this.state.apps.find((item) => item.id === button.dataset.appId);
+            if (app) this.appAction(app, button.dataset.appAction);
+        });
+    }
+
+    async refreshApps(showToast = false) {
+        try {
+            const apps = await fetch('/api/apps').then((response) => response.json());
+            this.state.apps = apps;
+            this.renderApps();
+            if (showToast) this.toast('App status refreshed', 'info');
+        } catch (error) {
+            if (showToast) this.toast(`Refresh failed: ${error.message}`, 'error');
+        }
+    }
+
+    appStatus(app) {
+        if (app.status === 'active') return { label: 'running', badge: 'badge-green' };
+        if (app.status === 'failed') return { label: 'failed', badge: 'badge-red' };
+        if (app.status === 'activating' || app.status === 'deactivating') {
+            return { label: app.status, badge: 'badge-yellow' };
+        }
+        if (app.status === 'unknown') return { label: 'unknown', badge: 'badge-muted' };
+        return { label: 'stopped', badge: 'badge-muted' };
+    }
+
+    appOpenUrl(app) {
+        if (app.public_url) return app.public_url;
+        if (!app.port || !app.listening || app.exposure === 'Local only') return '';
+        return `${location.protocol}//${location.hostname}:${app.port}`;
+    }
+
+    renderApps() {
+        const grid = $('app-grid');
+        if (!grid) return;
+        const apps = this.state.apps || [];
+        $('apps-count').textContent = String(apps.length);
+        const running = apps.filter((app) => app.status === 'active').length;
+        $('apps-summary').textContent = apps.length ? `${running}/${apps.length} running` : '—';
+        if (!apps.length) {
+            grid.innerHTML = '<div class="app-empty">No hosted apps reported. Check that the systemd user units exist.</div>';
+            return;
+        }
+
+        grid.innerHTML = apps.map((app) => {
+            const status = this.appStatus(app);
+            const openUrl = this.appOpenUrl(app);
+            const autostart = app.enableable
+                ? `<button class="btn btn-sm" type="button" data-app-action="${app.enabled ? 'disable' : 'enable'}" data-app-id="${escapeHtml(app.id)}" aria-pressed="${app.enabled}" title="${app.enabled ? 'Autostart is on — click to disable at boot' : 'Autostart is off — click to enable at boot'}">${app.enabled ? 'Autostart on' : 'Autostart off'}</button>`
+                : '<span class="badge badge-muted">autostart static</span>';
+            const primary = app.status === 'active'
+                ? `<button class="btn btn-sm" type="button" data-app-action="restart" data-app-id="${escapeHtml(app.id)}">Restart</button>${app.allow_stop ? `<button class="btn btn-sm btn-danger" type="button" data-app-action="stop" data-app-id="${escapeHtml(app.id)}">Stop</button>` : ''}`
+                : `<button class="btn btn-sm btn-primary" type="button" data-app-action="start" data-app-id="${escapeHtml(app.id)}">Start</button>`;
+            const live = app.status === 'active';
+            return `<article class="app-card" data-status="${escapeHtml(app.status)}">
+                <div class="app-head">
+                    <div class="app-title">
+                        <span class="app-name">${escapeHtml(app.name)}</span>
+                        <span class="badge ${status.badge}">${status.label}</span>
+                    </div>
+                    <span class="app-port ${app.listening ? 'is-up' : ''}" title="${app.listening ? 'Port is listening' : 'Port is closed'}">${app.port ? `:${app.port}` : 'no port'}</span>
+                </div>
+                <div class="app-desc">${escapeHtml(app.description)}</div>
+                <div class="app-metrics">
+                    <div><span>CPU</span><b>${live ? `${app.cpu_percent.toFixed(1)}%` : '—'}</b></div>
+                    <div><span>RAM</span><b>${live ? formatBytes(app.memory_mb * 1024 * 1024) : '—'}</b></div>
+                    <div><span>Uptime</span><b>${live ? this.uptimeHuman(app.uptime_seconds) : '—'}</b></div>
+                </div>
+                <div class="app-access"><span>Access</span><b>${escapeHtml(app.exposure)}</b></div>
+                <div class="app-foot">
+                    <span class="app-unit mono" title="${escapeHtml(app.unit)}">${escapeHtml(app.unit)}</span>
+                    <div class="app-actions">
+                        ${openUrl ? `<a class="btn btn-sm" href="${escapeHtml(openUrl)}" target="_blank" rel="noopener">Open ↗</a>` : ''}
+                        ${primary}
+                        ${autostart}
+                    </div>
+                </div>
+            </article>`;
+        }).join('');
+    }
+
+    async appAction(app, action) {
+        const run = async () => {
+            const payload = {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'fetch' },
+                body: JSON.stringify({ id: app.id, action }),
+            };
+            if (app.id === 'dashboard') {
+                // Restarting the dashboard kills this request; don't wait for it.
+                fetch('/api/apps/action', payload).catch(() => {});
+                this.toast('Restarting dashboard — the page will reconnect…', 'info');
+                return;
+            }
+            try {
+                const response = await fetch('/api/apps/action', payload);
+                const result = await response.json();
+                this.toast(result.message, result.success ? 'success' : 'error');
+            } catch (error) {
+                this.toast(`${action} ${app.name} failed: ${error.message}`, 'error');
+            }
+            setTimeout(() => this.refreshApps(), 800);
+        };
+        if (action === 'stop' || action === 'restart') {
+            const label = action[0].toUpperCase() + action.slice(1);
+            this.confirm(`${label} ${app.name}?`, `This will ${action} ${app.unit}. Continue?`, run);
+        } else {
+            run();
+        }
+    }
+
     /* ---------------- Sensors ---------------- */
 
     renderSensors() {
@@ -1964,11 +2090,11 @@ class Dashboard {
     }
 
     paletteCommands() {
-        const commands = TABS.map((tab, index) => ({
+        const commands = TABS.map((tab) => ({
             id: `tab-${tab}`,
             label: `Go to ${tab[0].toUpperCase()}${tab.slice(1)}`,
             icon: '↗',
-            hint: tab === 'system' ? '0' : tab === 'control' ? '' : String(index + 1),
+            hint: document.querySelector(`#tab-${tab}-btn .kbd`)?.textContent?.trim() || '',
             run: () => this.switchTab(tab),
         }));
         return [
@@ -2066,12 +2192,14 @@ class Dashboard {
                 return;
             }
             if (/^[0-9]$/.test(event.key)) {
-                const index = event.key === '0' ? 9 : Number(event.key) - 1;
-                if (TABS[index]) {
+                const button = this.tabButtons.find(
+                    (tabButton) => tabButton.querySelector('.kbd')?.textContent.trim() === event.key
+                );
+                if (button) {
                     event.preventDefault();
-                    this.switchTab(TABS[index]);
+                    this.switchTab(button.dataset.tab);
+                    return;
                 }
-                return;
             }
             const key = event.key.toLowerCase();
             if (key === 't') this.toggleTheme();
@@ -2088,6 +2216,7 @@ class Dashboard {
                 processes: '/api/processes',
                 ports: '/api/ports',
                 services: '/api/services',
+                apps: '/api/apps',
                 sensors: '/api/sensors',
                 battery: '/api/battery',
                 disks: '/api/disks',
@@ -2131,6 +2260,9 @@ class Dashboard {
             } else if (this.activeTab === 'services') {
                 this.state.services = data;
                 this.renderServices();
+            } else if (this.activeTab === 'apps') {
+                this.state.apps = data;
+                this.renderApps();
             } else if (this.activeTab === 'sensors') {
                 this.state.sensors = data;
                 this.renderSensors();

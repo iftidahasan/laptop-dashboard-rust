@@ -110,12 +110,13 @@
                 <button class="tab-btn" role="tab" id="tab-processes-btn" aria-controls="tab-processes" aria-selected="false" tabindex="-1" data-tab="processes">Processes <span class="kbd">2</span></button>
                 <button class="tab-btn" role="tab" id="tab-ports-btn" aria-controls="tab-ports" aria-selected="false" tabindex="-1" data-tab="ports">Ports <span class="kbd">3</span></button>
                 <button class="tab-btn" role="tab" id="tab-services-btn" aria-controls="tab-services" aria-selected="false" tabindex="-1" data-tab="services">Services <span class="kbd">4</span></button>
-                <button class="tab-btn" role="tab" id="tab-sensors-btn" aria-controls="tab-sensors" aria-selected="false" tabindex="-1" data-tab="sensors">Sensors <span class="kbd">5</span></button>
-                <button class="tab-btn" role="tab" id="tab-battery-btn" aria-controls="tab-battery" aria-selected="false" tabindex="-1" data-tab="battery">Battery <span class="kbd">6</span></button>
-                <button class="tab-btn" role="tab" id="tab-disks-btn" aria-controls="tab-disks" aria-selected="false" tabindex="-1" data-tab="disks">Disks <span class="kbd">7</span></button>
-                <button class="tab-btn" role="tab" id="tab-network-btn" aria-controls="tab-network" aria-selected="false" tabindex="-1" data-tab="network">Network <span class="kbd">8</span></button>
-                <button class="tab-btn" role="tab" id="tab-logs-btn" aria-controls="tab-logs" aria-selected="false" tabindex="-1" data-tab="logs">Logs <span class="kbd">9</span></button>
-                <button class="tab-btn" role="tab" id="tab-system-btn" aria-controls="tab-system" aria-selected="false" tabindex="-1" data-tab="system">System <span class="kbd">0</span></button>
+                <button class="tab-btn" role="tab" id="tab-apps-btn" aria-controls="tab-apps" aria-selected="false" tabindex="-1" data-tab="apps">Apps <span class="kbd">5</span></button>
+                <button class="tab-btn" role="tab" id="tab-sensors-btn" aria-controls="tab-sensors" aria-selected="false" tabindex="-1" data-tab="sensors">Sensors <span class="kbd">6</span></button>
+                <button class="tab-btn" role="tab" id="tab-battery-btn" aria-controls="tab-battery" aria-selected="false" tabindex="-1" data-tab="battery">Battery <span class="kbd">7</span></button>
+                <button class="tab-btn" role="tab" id="tab-disks-btn" aria-controls="tab-disks" aria-selected="false" tabindex="-1" data-tab="disks">Disks <span class="kbd">8</span></button>
+                <button class="tab-btn" role="tab" id="tab-network-btn" aria-controls="tab-network" aria-selected="false" tabindex="-1" data-tab="network">Network <span class="kbd">9</span></button>
+                <button class="tab-btn" role="tab" id="tab-logs-btn" aria-controls="tab-logs" aria-selected="false" tabindex="-1" data-tab="logs">Logs <span class="kbd">0</span></button>
+                <button class="tab-btn" role="tab" id="tab-system-btn" aria-controls="tab-system" aria-selected="false" tabindex="-1" data-tab="system">System</button>
                 <button class="tab-btn" role="tab" id="tab-control-btn" aria-controls="tab-control" aria-selected="false" tabindex="-1" data-tab="control">Control</button>
             </div>
 
@@ -296,6 +297,21 @@
                         </thead>
                         <tbody></tbody>
                     </table>
+                </div>
+            </div>
+
+            <!-- Apps -->
+            <div class="tab-panel" id="tab-apps" role="tabpanel" aria-labelledby="tab-apps-btn" tabindex="0" hidden>
+                <div class="panel-head">
+                    <div class="panel-title">Hosted apps <span class="badge badge-muted mono" id="apps-count">—</span></div>
+                    <div class="toolbar">
+                        <span class="small muted" id="apps-summary">—</span>
+                        <button class="btn btn-sm" type="button" id="apps-refresh">Refresh</button>
+                    </div>
+                </div>
+                <p class="small muted app-hint">Lifecycle controls run <span class="mono">systemctl --user</span>. Autostart brings the app back after boot.</p>
+                <div class="app-grid" id="app-grid">
+                    <div class="app-empty">Waiting for app status…</div>
                 </div>
             </div>
 

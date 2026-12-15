@@ -27,7 +27,7 @@ src/
 └── main.rs          # Entire backend: collectors, WS, REST, control
 
 static/
-├── index.html       # SPA shell, 11 tab panels, modals
+├── index.html       # SPA shell, 12 tab panels, modals
 ├── app.css          # Themes, layout, components, responsive rules
 ├── dashboard.js     # WS client, charts, tables, settings, palette
 ├── api-docs.html    # Rendered OpenAPI list at /api/docs
@@ -176,6 +176,15 @@ async fn api_gpu(State(state): State<Arc<AppState>>) -> impl IntoResponse {
 2. Handle it in `execute_control` with an argument array (no shell strings).
 3. Validate any `value` (e.g. `validate_percent_value`).
 4. Add the button to the Control tab and to the control allowlist docs.
+
+### 5. Add a Hosted App
+
+1. Create `~/.config/systemd/user/<name>.service` with `WantedBy=default.target`
+   and enable it with `systemctl --user enable --now <name>.service`.
+2. Add an `AppDef` to `APP_REGISTRY` in `src/main.rs` with the id, display name,
+   description, unit, port, exposure label, and whether Stop is allowed.
+3. The Apps tab discovers it automatically; `/api/apps/action` resolves the id
+   through the registry, so arbitrary unit names can never be controlled.
 
 Mutating endpoints must call `csrf_ok(&headers)` and return
 `ControlResponse { success, message }`.

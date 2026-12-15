@@ -27,6 +27,7 @@ cd laptop-dashboard-rust
 | **Processes** | Top 100 by CPU+memory, sortable, tree view, user/CPU/memory filters, kill with confirmation | 10 s |
 | **Ports** | Listening TCP/UDP sockets with PID, process, user, command, service name; state filters; kill-on-port | 15 s |
 | **Services** | systemd units + Docker containers; start/stop/restart/reload/enable/disable + logs | 30 s |
+| **Apps** | Hosted apps with running state, CPU/RAM/uptime, port, start/stop/restart, autostart on boot | 10 s |
 | **Sensors** | CPU/board temperatures, fan RPM, GPU utilization/temperature | 15 s |
 | **Battery** | Charge, health, cycles, power draw, time remaining, history, profile/governor switching | 30 s |
 | **Disks** | Per-mount usage, inodes, mount options, read/write MB/s + IOPS | 30 s |
@@ -86,6 +87,27 @@ systemctl --user enable --now laptop-dashboard.service
 See `AGENTS.md` for a complete unit file. The server binds `0.0.0.0:8080`, so
 the same dashboard is reachable through loopback, Tailscale, and the LAN.
 
+### Hosted apps
+
+The **Apps** tab manages a fixed registry (`APP_REGISTRY` in `src/main.rs`) of
+`systemctl --user` units: live status, cgroup CPU/RAM/uptime, start, stop,
+restart, and autostart on boot. Current entries:
+
+| App | Unit | Port |
+|-----|------|------|
+| System Dashboard | `laptop-dashboard.service` | 8080 |
+| AsfErp | `asf-erp-web.service` | 5000 |
+| AsfErp Tunnel | `asf-erp-ngrok.service` | 4040 |
+| 9Remote | `9remote.service` | 2208 |
+| Hermes Gateway | `hermes-gateway.service` | 44965 |
+| TexRP Preview | `texrp-preview.service` | 5173 |
+| Freeflow | `freeflow.service` | 4141 |
+
+All units are user-level, so they start at boot with linger
+(`loginctl enable-linger $USER`) and need no root. Add a new app by creating a
+unit under `~/.config/systemd/user/` and adding an `AppDef` entry to the
+registry; see `AGENTS.md`.
+
 ---
 
 ## Keyboard Shortcuts
@@ -141,6 +163,7 @@ GET  /api/resources         → ResourceSnapshot
 GET  /api/ports             → PortInfo[]
 GET  /api/processes         → ProcessInfo[]
 GET  /api/services          → ServiceInfo[]
+GET  /api/apps              → AppInfo[]
 GET  /api/sensors           → SensorsSnapshot
 GET  /api/battery           → BatterySnapshot
 GET  /api/disks             → DiskInfo[]
@@ -150,6 +173,7 @@ GET  /api/health            → { status, version }
 POST /api/control           → ControlResponse
 POST /api/process/kill      → ControlResponse
 POST /api/service/action    → ControlResponse
+POST /api/apps/action       → ControlResponse
 ```
 
 ### WebSocket `/ws`
@@ -157,8 +181,8 @@ POST /api/service/action    → ControlResponse
 ```json
 // On connect
 { "type": "Init", "data": { "system": {}, "details": {}, "resources": {},
-  "ports": [], "processes": [], "services": [], "sensors": {}, "battery": {},
-  "disks": [], "network": {} } }
+  "ports": [], "processes": [], "services": [], "apps": [], "sensors": {},
+  "battery": {}, "disks": [], "network": {} } }
 
 // Periodic
 { "type": "Resources", "data": {...} }   // 5s
@@ -167,6 +191,7 @@ POST /api/service/action    → ControlResponse
 { "type": "Ports",     "data": [...] }   // 15s
 { "type": "Sensors",   "data": {...} }   // 15s
 { "type": "Services",  "data": [...] }   // 30s
+{ "type": "Apps",      "data": [...] }   // 10s
 { "type": "Battery",   "data": {...} }   // 30s
 { "type": "Disks",     "data": [...] }   // 30s
 ```
@@ -224,6 +249,9 @@ at 390×844) and stored under `docs/`.
 - **Mutating endpoints are guarded** — CSRF header required; actions, PIDs,
   signals, units and service names are validated/allowlisted. CSRF protection
   is not authentication: anyone who can load the page can also use the API.
+- **App controls are registry-scoped** — `/api/apps/action` only accepts ids
+  from `APP_REGISTRY` and only runs `systemctl --user`; it cannot touch
+  arbitrary system units.
 - **Read-only monitoring by default** — control actions only run when you click
   them; the backend never shells out with interpolated strings
 

@@ -12,7 +12,7 @@ use axum::{
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::OsString,
     net::{Ipv4Addr, SocketAddr},
     sync::{Arc, OnceLock},
@@ -83,6 +83,26 @@ struct ServiceInfo {
     status: String,
     service_type: String,
     description: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct AppInfo {
+    id: String,
+    name: String,
+    description: String,
+    unit: String,
+    status: String,
+    enabled: bool,
+    enableable: bool,
+    listening: bool,
+    port: Option<u16>,
+    exposure: String,
+    pid: u32,
+    cpu_percent: f32,
+    memory_mb: f32,
+    uptime_seconds: u64,
+    public_url: Option<String>,
+    allow_stop: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -244,6 +264,7 @@ enum WsMessage {
     Ports(Vec<PortInfo>),
     Processes(Vec<ProcessInfo>),
     Services(Vec<ServiceInfo>),
+    Apps(Vec<AppInfo>),
     Sensors(SensorsSnapshot),
     Battery(BatterySnapshot),
     Disks(Vec<DiskInfo>),
@@ -259,6 +280,7 @@ struct InitData {
     ports: Vec<PortInfo>,
     processes: Vec<ProcessInfo>,
     services: Vec<ServiceInfo>,
+    apps: Vec<AppInfo>,
     sensors: SensorsSnapshot,
     battery: BatterySnapshot,
     disks: Vec<DiskInfo>,
@@ -901,6 +923,19 @@ fn execute_control(action: &ControlAction) -> ControlResponse {
 type RateMap = HashMap<String, (u64, u64, Instant)>;
 type DiskRateMap = HashMap<String, (u64, u64, u64, u64, Instant)>;
 
+/// Previous CPU sample per PID. Rates are derived from `accumulated_cpu_time`
+/// instead of `sysinfo`'s `cpu_usage()`: when a process refresh outlasts
+/// sysinfo's 200 ms CPU interval, its internal double refresh makes process
+/// usage spike to `cores * 100`.
+#[derive(Clone, Copy)]
+struct ProcCpuSample {
+    cpu_ms: u64,
+    /// Time of the `System` snapshot that produced `cpu_ms`.
+    at: Instant,
+    percent: f32,
+}
+type ProcCpuMap = HashMap<u32, ProcCpuSample>;
+
 struct AppState {
     tx: broadcast::Sender<WsMessage>,
     system: Arc<Mutex<System>>,
@@ -910,6 +945,10 @@ struct AppState {
     prev_net: Arc<Mutex<Option<(u64, u64, Instant)>>>,
     prev_iface: Arc<Mutex<RateMap>>,
     prev_disk: Arc<Mutex<DiskRateMap>>,
+    prev_proc_cpu: Arc<Mutex<ProcCpuMap>>,
+    /// When the current `System` snapshot was refreshed. Process CPU rates must
+    /// be measured against the snapshot time, not the wall clock of a reader.
+    sampled_at: Arc<Mutex<Instant>>,
     details: Arc<SystemDetails>,
     counters: Arc<Mutex<Counters>>,
 }
@@ -919,6 +958,7 @@ struct Counters {
     port: u32,
     proc: u32,
     svc: u32,
+    apps: u32,
     sensors: u32,
     net: u32,
     battery: u32,
@@ -1362,22 +1402,79 @@ fn get_connections(sys: &System) -> Vec<ConnectionInfo> {
     connections
 }
 
-fn get_processes(sys: &System) -> Vec<ProcessInfo> {
+fn cpu_delta_percent(old_ms: u64, new_ms: u64, elapsed_ms: u64, max: f32) -> f32 {
+    let elapsed = elapsed_ms.max(1) as f32;
+    (new_ms.saturating_sub(old_ms) as f32 / elapsed * 100.0).min(max)
+}
+
+/// Per-PID CPU percent from accumulated CPU milliseconds, measured against the
+/// snapshot time so repeated reads of the same snapshot reuse the same rate.
+fn proc_cpu_percent(
+    prev: &mut ProcCpuMap,
+    pid: u32,
+    cpu_ms: u64,
+    sampled_at: Instant,
+    max: f32,
+) -> f32 {
+    match prev.get(&pid).copied() {
+        Some(sample)
+            if sampled_at.saturating_duration_since(sample.at) >= Duration::from_secs(1) =>
+        {
+            let elapsed = sampled_at.duration_since(sample.at).as_millis() as u64;
+            let percent = cpu_delta_percent(sample.cpu_ms, cpu_ms, elapsed, max);
+            prev.insert(
+                pid,
+                ProcCpuSample {
+                    cpu_ms,
+                    at: sampled_at,
+                    percent,
+                },
+            );
+            percent
+        }
+        Some(sample) => sample.percent,
+        None => {
+            prev.insert(
+                pid,
+                ProcCpuSample {
+                    cpu_ms,
+                    at: sampled_at,
+                    percent: 0.0,
+                },
+            );
+            0.0
+        }
+    }
+}
+
+fn get_processes(sys: &System, prev_cpu: &mut ProcCpuMap, sampled_at: Instant) -> Vec<ProcessInfo> {
+    let max_cpu = sys.cpus().len().max(1) as f32 * 100.0;
     let mut procs: Vec<ProcessInfo> = sys
         .processes()
         .values()
-        .map(|p| ProcessInfo {
-            pid: p.pid().as_u32(),
-            parent_pid: p.parent().map(|pid| pid.as_u32()).unwrap_or(0),
-            name: p.name().to_string_lossy().into_owned(),
-            cpu_percent: p.cpu_usage(),
-            memory_percent: p.memory() as f32 / sys.total_memory() as f32 * 100.0,
-            memory_mb: p.memory() as f32 / 1024.0 / 1024.0,
-            username: p.user_id().map(|id| uid_name(**id)).unwrap_or_default(),
-            cmdline: cmdline_short(p.cmd()),
-            status: format!("{:?}", p.status()),
+        .map(|p| {
+            let pid = p.pid().as_u32();
+            ProcessInfo {
+                pid,
+                parent_pid: p.parent().map(|pid| pid.as_u32()).unwrap_or(0),
+                name: p.name().to_string_lossy().into_owned(),
+                cpu_percent: proc_cpu_percent(
+                    prev_cpu,
+                    pid,
+                    p.accumulated_cpu_time(),
+                    sampled_at,
+                    max_cpu,
+                ),
+                memory_percent: p.memory() as f32 / sys.total_memory() as f32 * 100.0,
+                memory_mb: p.memory() as f32 / 1024.0 / 1024.0,
+                username: p.user_id().map(|id| uid_name(**id)).unwrap_or_default(),
+                cmdline: cmdline_short(p.cmd()),
+                status: format!("{:?}", p.status()),
+            }
         })
         .collect();
+
+    prev_cpu.retain(|pid, _| sys.process(Pid::from_u32(*pid)).is_some());
 
     procs.sort_by(|a, b| {
         (b.cpu_percent + b.memory_percent)
@@ -1394,8 +1491,10 @@ fn get_resources(
     networks: &mut Networks,
     prev_net: &mut Option<(u64, u64, Instant)>,
     components: &mut Components,
+    sampled_at: &mut Instant,
 ) -> ResourceSnapshot {
     sys.refresh_all();
+    *sampled_at = Instant::now();
     disks.refresh(true);
 
     let cpu_percent = sys.global_cpu_usage();
@@ -1546,6 +1645,302 @@ fn get_services() -> Vec<ServiceInfo> {
     }
 
     services
+}
+
+// ==================== Hosted Apps ====================
+
+/// The hosted apps this machine runs. The dashboard can only start, stop and
+/// toggle autostart for units listed here — never arbitrary unit names.
+struct AppDef {
+    id: &'static str,
+    name: &'static str,
+    description: &'static str,
+    unit: &'static str,
+    port: Option<u16>,
+    exposure: &'static str,
+    allow_stop: bool,
+}
+
+const APP_REGISTRY: &[AppDef] = &[
+    AppDef {
+        id: "dashboard",
+        name: "System Dashboard",
+        description: "This real-time system monitor",
+        unit: "laptop-dashboard.service",
+        port: Some(8080),
+        exposure: "Tailnet + LAN",
+        allow_stop: false,
+    },
+    AppDef {
+        id: "asf-erp",
+        name: "AsfErp",
+        description: "Flask ERP and POS web app",
+        unit: "asf-erp-web.service",
+        port: Some(5000),
+        exposure: "Tailnet + LAN",
+        allow_stop: true,
+    },
+    AppDef {
+        id: "asf-erp-tunnel",
+        name: "AsfErp Tunnel",
+        description: "ngrok HTTPS tunnel to AsfErp",
+        unit: "asf-erp-ngrok.service",
+        port: Some(4040),
+        exposure: "Public HTTPS",
+        allow_stop: true,
+    },
+    AppDef {
+        id: "9remote",
+        name: "9Remote",
+        description: "Remote terminal access from anywhere",
+        unit: "9remote.service",
+        port: Some(2208),
+        exposure: "Tailnet + tunnel",
+        allow_stop: true,
+    },
+    AppDef {
+        id: "hermes",
+        name: "Hermes Gateway",
+        description: "Agent messaging gateway",
+        unit: "hermes-gateway.service",
+        port: Some(44965),
+        exposure: "Local only",
+        allow_stop: true,
+    },
+    AppDef {
+        id: "texrp",
+        name: "TexRP Preview",
+        description: "Static build of the TexRP web app",
+        unit: "texrp-preview.service",
+        port: Some(5173),
+        exposure: "Tailnet + LAN",
+        allow_stop: true,
+    },
+    AppDef {
+        id: "freeflow",
+        name: "Freeflow",
+        description: "Local LLM gateway for coding agents",
+        unit: "freeflow.service",
+        port: Some(4141),
+        exposure: "Local only",
+        allow_stop: true,
+    },
+];
+
+#[derive(Debug, Clone, Default)]
+struct UnitState {
+    active: String,
+    file_state: String,
+    main_pid: u32,
+    control_group: String,
+}
+
+fn systemctl_user_unit_states() -> HashMap<String, UnitState> {
+    let mut states = HashMap::new();
+    let units: Vec<&str> = APP_REGISTRY.iter().map(|app| app.unit).collect();
+
+    let mut command = std::process::Command::new("systemctl");
+    command.args(["--user", "show", "--no-pager"]);
+    for property in [
+        "Id",
+        "ActiveState",
+        "UnitFileState",
+        "MainPID",
+        "ControlGroup",
+    ] {
+        command.args(["-p", property]);
+    }
+    command.args(&units);
+
+    let Ok(output) = command.output() else {
+        return states;
+    };
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut current: Option<(String, UnitState)> = None;
+
+    for line in stdout.lines() {
+        if line.trim().is_empty() {
+            if let Some((id, state)) = current.take() {
+                states.insert(id, state);
+            }
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        match key {
+            "Id" => {
+                if let Some((id, state)) = current.take() {
+                    states.insert(id, state);
+                }
+                current = Some((value.to_string(), UnitState::default()));
+            }
+            _ => {
+                let Some((_, state)) = current.as_mut() else {
+                    continue;
+                };
+                match key {
+                    "ActiveState" => state.active = value.to_string(),
+                    "UnitFileState" => state.file_state = value.to_string(),
+                    "MainPID" => state.main_pid = value.parse().unwrap_or(0),
+                    "ControlGroup" => state.control_group = value.to_string(),
+                    _ => {}
+                }
+            }
+        }
+    }
+    if let Some((id, state)) = current {
+        states.insert(id, state);
+    }
+    states
+}
+
+fn listening_ports() -> HashSet<u16> {
+    let mut ports = HashSet::new();
+    for path in ["/proc/net/tcp", "/proc/net/tcp6"] {
+        for socket in parse_proc_net(path, "tcp") {
+            if socket.state == "LISTEN" {
+                ports.insert(socket.port);
+            }
+        }
+    }
+    ports
+}
+
+/// Sum CPU and memory across every process in the unit's cgroup, so wrappers
+/// and tunnel children are counted with their app.
+fn unit_usage(
+    sys: &System,
+    state: &UnitState,
+    prev_cpu: &mut ProcCpuMap,
+    sampled_at: Instant,
+) -> (u32, f32, f32, u64) {
+    let mut pids: Vec<u32> = Vec::new();
+    if !state.control_group.is_empty() {
+        let path = format!("/sys/fs/cgroup{}/cgroup.procs", state.control_group);
+        if let Ok(contents) = std::fs::read_to_string(path) {
+            pids = contents
+                .lines()
+                .filter_map(|line| line.trim().parse().ok())
+                .collect();
+        }
+    }
+    if pids.is_empty() && state.main_pid > 0 {
+        pids.push(state.main_pid);
+    }
+
+    let max_cpu = sys.cpus().len().max(1) as f32 * 100.0;
+    let mut cpu = 0.0f32;
+    let mut memory = 0u64;
+    let mut uptime = 0u64;
+    for pid in &pids {
+        if let Some(process) = sys.process(Pid::from_u32(*pid)) {
+            cpu += proc_cpu_percent(
+                prev_cpu,
+                *pid,
+                process.accumulated_cpu_time(),
+                sampled_at,
+                max_cpu,
+            );
+            memory += process.memory();
+            uptime = uptime.max(process.run_time());
+        }
+    }
+    (
+        state.main_pid,
+        cpu.min(max_cpu),
+        memory as f32 / 1024.0 / 1024.0,
+        uptime,
+    )
+}
+
+/// Minimal localhost HTTP GET used only for tunnel admin endpoints.
+fn local_http_json(port: u16, path: &str) -> Option<serde_json::Value> {
+    use std::io::{Read, Write};
+
+    let address = SocketAddr::from(([127, 0, 0, 1], port));
+    let mut stream =
+        std::net::TcpStream::connect_timeout(&address, Duration::from_millis(120)).ok()?;
+    stream
+        .set_read_timeout(Some(Duration::from_millis(150)))
+        .ok()?;
+    stream
+        .set_write_timeout(Some(Duration::from_millis(150)))
+        .ok()?;
+    write!(
+        stream,
+        "GET {} HTTP/1.0\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        path
+    )
+    .ok()?;
+    let mut response = String::new();
+    stream.read_to_string(&mut response).ok()?;
+    let body = response.split_once("\r\n\r\n")?.1;
+    serde_json::from_str(body).ok()
+}
+
+fn app_public_url(app: &AppDef, listening: bool, active: bool) -> Option<String> {
+    if !listening || !active {
+        return None;
+    }
+    match app.id {
+        "asf-erp-tunnel" => local_http_json(4040, "/api/tunnels").and_then(|json| {
+            json.get("tunnels")?
+                .as_array()?
+                .iter()
+                .filter_map(|tunnel| tunnel.get("public_url")?.as_str())
+                .find(|url| url.starts_with("https://"))
+                .map(str::to_string)
+        }),
+        "9remote" => local_http_json(20241, "/quicktunnel").and_then(|json| {
+            json.get("hostname")?
+                .as_str()
+                .map(|host| format!("https://{host}"))
+        }),
+        _ => None,
+    }
+}
+
+fn get_apps(sys: &System, prev_cpu: &mut ProcCpuMap, sampled_at: Instant) -> Vec<AppInfo> {
+    let states = systemctl_user_unit_states();
+    let listening = listening_ports();
+
+    APP_REGISTRY
+        .iter()
+        .map(|app| {
+            let state = states.get(app.unit).cloned().unwrap_or_default();
+            let status = if state.active.is_empty() {
+                "unknown".to_string()
+            } else {
+                state.active.clone()
+            };
+            let active = status == "active";
+            let port_listening = app.port.is_some_and(|port| listening.contains(&port));
+            let (pid, cpu_percent, memory_mb, uptime_seconds) =
+                unit_usage(sys, &state, prev_cpu, sampled_at);
+
+            AppInfo {
+                id: app.id.to_string(),
+                name: app.name.to_string(),
+                description: app.description.to_string(),
+                unit: app.unit.to_string(),
+                status,
+                enabled: state.file_state.starts_with("enabled"),
+                enableable: !state.file_state.is_empty()
+                    && state.file_state != "static"
+                    && !state.file_state.starts_with("masked"),
+                listening: port_listening,
+                port: app.port,
+                exposure: app.exposure.to_string(),
+                pid,
+                cpu_percent,
+                memory_mb,
+                uptime_seconds,
+                public_url: app_public_url(app, port_listening, active),
+                allow_stop: app.allow_stop,
+            }
+        })
+        .collect()
 }
 
 // ==================== Sensors / Battery / Disks / Network / Logs ====================
@@ -2346,25 +2741,31 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>) {
         let mut components = state.components.lock().await;
         let mut prev_net = state.prev_net.lock().await;
 
+        let mut sampled = state.sampled_at.lock().await;
         let resources = get_resources(
             &mut sys,
             &mut disks,
             &mut networks,
             &mut prev_net,
             &mut components,
+            &mut sampled,
         );
+        let sampled_at = *sampled;
+        drop(sampled);
         let sensors = get_sensors(&mut components);
         let mut prev_iface = state.prev_iface.lock().await;
         let network = get_network(&mut networks, &mut prev_iface, &sys);
         let mut prev_disk = state.prev_disk.lock().await;
+        let mut prev_proc_cpu = state.prev_proc_cpu.lock().await;
 
         InitData {
             system: get_system_info(&sys),
             details: (*state.details).clone(),
             resources,
             ports: get_ports(&sys),
-            processes: get_processes(&sys),
+            processes: get_processes(&sys, &mut prev_proc_cpu, sampled_at),
             services: get_services(),
+            apps: get_apps(&sys, &mut prev_proc_cpu, sampled_at),
             sensors,
             battery: get_battery(),
             disks: get_disks(&disks, &mut prev_disk),
@@ -2426,18 +2827,25 @@ async fn start_broadcast(state: Arc<AppState>) {
         let mut counters = state.counters.lock().await;
 
         // Resources every 5s (refreshes sysinfo, disks, components)
+        let mut sampled = state.sampled_at.lock().await;
         let resources = get_resources(
             &mut sys,
             &mut disks,
             &mut networks,
             &mut prev_net,
             &mut components,
+            &mut sampled,
         );
+        let sampled_at = *sampled;
+        drop(sampled);
         let _ = state.tx.send(WsMessage::Resources(resources));
 
         counters.proc += 1;
         if counters.proc % 2 == 0 {
-            let _ = state.tx.send(WsMessage::Processes(get_processes(&sys)));
+            let mut prev_cpu = state.prev_proc_cpu.lock().await;
+            let procs = get_processes(&sys, &mut prev_cpu, sampled_at);
+            drop(prev_cpu);
+            let _ = state.tx.send(WsMessage::Processes(procs));
         }
 
         counters.net += 1;
@@ -2475,6 +2883,14 @@ async fn start_broadcast(state: Arc<AppState>) {
             let _ = state.tx.send(WsMessage::Services(get_services()));
         }
 
+        counters.apps += 1;
+        if counters.apps % 2 == 0 {
+            let mut prev_cpu = state.prev_proc_cpu.lock().await;
+            let apps = get_apps(&sys, &mut prev_cpu, sampled_at);
+            drop(prev_cpu);
+            let _ = state.tx.send(WsMessage::Apps(apps));
+        }
+
         counters.battery += 1;
         if counters.battery % 6 == 0 {
             let _ = state.tx.send(WsMessage::Battery(get_battery()));
@@ -2503,12 +2919,14 @@ async fn api_resources(State(state): State<Arc<AppState>>) -> impl IntoResponse 
     let mut networks = state.networks.lock().await;
     let mut components = state.components.lock().await;
     let mut prev_net = state.prev_net.lock().await;
+    let mut sampled = state.sampled_at.lock().await;
     axum::Json(get_resources(
         &mut sys,
         &mut disks,
         &mut networks,
         &mut prev_net,
         &mut components,
+        &mut sampled,
     ))
 }
 
@@ -2519,11 +2937,108 @@ async fn api_ports(State(state): State<Arc<AppState>>) -> impl IntoResponse {
 
 async fn api_processes(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     let sys = state.system.lock().await;
-    axum::Json(get_processes(&sys))
+    let sampled_at = *state.sampled_at.lock().await;
+    let mut prev_cpu = state.prev_proc_cpu.lock().await;
+    axum::Json(get_processes(&sys, &mut prev_cpu, sampled_at))
 }
 
 async fn api_services(State(_state): State<Arc<AppState>>) -> impl IntoResponse {
     axum::Json(get_services())
+}
+
+async fn api_apps(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let sys = state.system.lock().await;
+    let sampled_at = *state.sampled_at.lock().await;
+    let mut prev_cpu = state.prev_proc_cpu.lock().await;
+    axum::Json(get_apps(&sys, &mut prev_cpu, sampled_at))
+}
+
+#[derive(Debug, Deserialize)]
+struct AppActionRequest {
+    id: String,
+    action: String,
+}
+
+fn run_app_action(id: &str, action: &str) -> ControlResponse {
+    let Some(app) = APP_REGISTRY.iter().find(|app| app.id == id) else {
+        return ControlResponse {
+            success: false,
+            message: format!("Unknown app: {}", id),
+        };
+    };
+    if !matches!(action, "start" | "stop" | "restart" | "enable" | "disable") {
+        return ControlResponse {
+            success: false,
+            message: format!("Invalid app action: {}", action),
+        };
+    }
+    if action == "stop" && !app.allow_stop {
+        return ControlResponse {
+            success: false,
+            message: format!("{} cannot be stopped from the dashboard", app.name),
+        };
+    }
+
+    let output = std::process::Command::new("systemctl")
+        .args(["--user", action, app.unit])
+        .output();
+    match output {
+        Ok(out) if out.status.success() => {
+            let verb = match action {
+                "start" => "Started",
+                "stop" => "Stopped",
+                "restart" => "Restarted",
+                "enable" => "Autostart enabled for",
+                _ => "Autostart disabled for",
+            };
+            ControlResponse {
+                success: true,
+                message: format!("{} {}", verb, app.name),
+            }
+        }
+        Ok(out) => {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let detail = if stderr.trim().is_empty() {
+                stdout
+            } else {
+                stderr
+            };
+            ControlResponse {
+                success: false,
+                message: format!(
+                    "systemctl --user {} {} failed: {}",
+                    action,
+                    app.unit,
+                    detail.trim().chars().take(300).collect::<String>()
+                ),
+            }
+        }
+        Err(_) => ControlResponse {
+            success: false,
+            message: "systemctl not available".into(),
+        },
+    }
+}
+
+async fn api_app_action(
+    headers: HeaderMap,
+    axum::Json(request): axum::Json<AppActionRequest>,
+) -> impl IntoResponse {
+    if !csrf_ok(&headers) {
+        return axum::Json(ControlResponse {
+            success: false,
+            message: "Missing required header (X-Requested-With or X-CSRF-Token)".into(),
+        });
+    }
+    let (id, action) = (request.id, request.action);
+    let result = tokio::task::spawn_blocking(move || run_app_action(&id, &action))
+        .await
+        .unwrap_or(ControlResponse {
+            success: false,
+            message: "app action task failed".into(),
+        });
+    axum::Json(result)
 }
 
 async fn api_sensors(State(state): State<Arc<AppState>>) -> impl IntoResponse {
@@ -2646,12 +3161,14 @@ async fn api_metrics(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     let mut networks = state.networks.lock().await;
     let mut components = state.components.lock().await;
     let mut prev_net = state.prev_net.lock().await;
+    let mut sampled = state.sampled_at.lock().await;
     let r = get_resources(
         &mut sys,
         &mut disks,
         &mut networks,
         &mut prev_net,
         &mut components,
+        &mut sampled,
     );
     let uptime = System::uptime().unwrap_or(0);
 
@@ -2722,6 +3239,8 @@ async fn api_openapi() -> impl IntoResponse {
             "/api/ports": { "get": { "summary": "Listening ports" } },
             "/api/processes": { "get": { "summary": "Top processes" } },
             "/api/services": { "get": { "summary": "systemd units and docker containers" } },
+            "/api/apps": { "get": { "summary": "Hosted apps with status, usage and autostart" } },
+            "/api/apps/action": { "post": { "summary": "Start, stop, restart, enable or disable a hosted app" } },
             "/api/sensors": { "get": { "summary": "Temperatures, fans, GPUs" } },
             "/api/battery": { "get": { "summary": "Battery, AC, power profile, governor" } },
             "/api/disks": { "get": { "summary": "Per-mount disk usage and I/O rates" } },
@@ -2768,6 +3287,8 @@ async fn main() -> anyhow::Result<()> {
         prev_net: Arc::new(Mutex::new(None)),
         prev_iface: Arc::new(Mutex::new(HashMap::new())),
         prev_disk: Arc::new(Mutex::new(HashMap::new())),
+        prev_proc_cpu: Arc::new(Mutex::new(HashMap::new())),
+        sampled_at: Arc::new(Mutex::new(Instant::now())),
         details: Arc::new(details),
         counters: Arc::new(Mutex::new(Counters::default())),
     });
@@ -2787,6 +3308,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/ports", get(api_ports))
         .route("/api/processes", get(api_processes))
         .route("/api/services", get(api_services))
+        .route("/api/apps", get(api_apps))
+        .route("/api/apps/action", post(api_app_action))
         .route("/api/sensors", get(api_sensors))
         .route("/api/battery", get(api_battery))
         .route("/api/disks", get(api_disks))
@@ -2900,5 +3423,18 @@ mod tests {
         assert!(validate_action("power_profile_set"));
         assert!(!validate_action("rm -rf /"));
         assert!(!validate_action(""));
+    }
+
+    #[test]
+    fn computes_process_cpu_percent() {
+        // 1000 cpu-ms over a 5 s window = 20% of one core.
+        assert_eq!(cpu_delta_percent(0, 1_000, 5_000, 800.0), 20.0);
+        // Full core.
+        assert_eq!(cpu_delta_percent(0, 5_000, 5_000, 800.0), 100.0);
+        // Multi-threaded process: top(1) semantics allow up to cores * 100.
+        assert_eq!(cpu_delta_percent(0, 40_000, 5_000, 800.0), 800.0);
+        // Counter reset or shorter sample clamps instead of going negative.
+        assert_eq!(cpu_delta_percent(2_000, 1_000, 5_000, 800.0), 0.0);
+        assert_eq!(cpu_delta_percent(0, 1_000, 0, 400.0), 400.0);
     }
 }
