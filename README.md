@@ -1,7 +1,7 @@
 # Laptop System Dashboard (Rust)
 
-> A real-time, local-only system monitor for Linux. One Rust binary, a static
-> SPA, no build step, no runtime services.
+> A real-time system monitor for Linux. One Rust binary, a static SPA, no build
+> step, no runtime services. Open it locally or from your phone over Tailscale.
 
 ![Dashboard](docs/screenshot.png)
 
@@ -13,7 +13,8 @@
 git clone <this-repo>
 cd laptop-dashboard-rust
 ./run.sh
-# Open http://127.0.0.1:8080
+# Local:  http://127.0.0.1:8080
+# Phone:  http://<tailscale-ip>:8080   (get it with: tailscale ip -4)
 ```
 
 ---
@@ -36,7 +37,9 @@ cd laptop-dashboard-rust
 
 Plus: dark/light/auto theme, 3 width modes, high-contrast mode, threshold alerts
 with browser notifications, command palette, keyboard shortcuts, and a
-responsive mobile layout.
+phone-optimized layout (compact 2×2 cards, touch-sized controls, scrollable
+tabs, stacked process/service cards, bottom-sheet dialogs, notch/safe-area
+insets).
 
 ---
 
@@ -80,8 +83,8 @@ mkdir -p ~/.config/systemd/user
 systemctl --user enable --now laptop-dashboard.service
 ```
 
-See `AGENTS.md` for a complete unit file. Bind address stays
-`127.0.0.1:8080`.
+See `AGENTS.md` for a complete unit file. The server binds `0.0.0.0:8080`, so
+the same dashboard is reachable through loopback, Tailscale, and the LAN.
 
 ---
 
@@ -119,7 +122,7 @@ See `AGENTS.md` for a complete unit file. Bind address stays
 - **Backend:** `src/main.rs` — collectors, WebSocket fanout, REST, control allowlist
 - **Frontend:** `static/index.html`, `app.css`, `dashboard.js`, vendored Chart.js
 - **Real-time:** WebSocket push (no polling); exponential-backoff reconnect
-- **Security:** loopback-only; CSRF header + validation on mutating endpoints
+- **Security:** no auth; keep it on a trusted tailnet/LAN; CSRF header + validation on mutating endpoints
 
 ---
 
@@ -210,12 +213,17 @@ at 390×844) and stored under `docs/`.
 
 ## Security
 
-- **Localhost only** — hardcoded `127.0.0.1:8080`
-- **No authentication** — single-user local tool
-- **No HTTPS** — use an SSH tunnel for remote access:
-  `ssh -L 8080:localhost:8080 user@host`
+- **Binds `0.0.0.0:8080`** — reachable on loopback, the LAN, and Tailscale. It
+  has no login, so keep the host on a trusted network.
+- **Tailscale is the recommended remote path** — install Tailscale on the phone
+  and open `http://<tailscale-ip>:8080`. Restrict access with Tailscale ACLs.
+- **Untrusted LAN? Firewall the port** — e.g.
+  `sudo ufw deny 8080/tcp` (or allow it only from `100.64.0.0/10`). An SSH
+  tunnel still works: `ssh -L 8080:localhost:8080 user@host`.
+- **No HTTPS** — Tailscale/WireGuard already encrypts traffic on the tailnet.
 - **Mutating endpoints are guarded** — CSRF header required; actions, PIDs,
-  signals, units and service names are validated/allowlisted
+  signals, units and service names are validated/allowlisted. CSRF protection
+  is not authentication: anyone who can load the page can also use the API.
 - **Read-only monitoring by default** — control actions only run when you click
   them; the backend never shells out with interpolated strings
 

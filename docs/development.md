@@ -231,7 +231,28 @@ asyncio.run(t())
 
 Headless UI smoke test: launch Chrome with `--remote-debugging-port`, drive it
 over CDP, assert WS state, chart count, tab visibility, row counts and zero
-console errors.
+console errors. Run it at a 390×844 viewport as well as desktop; the mobile
+layout should have no page-level horizontal scroll, all tabs should fit in the
+scrollable tab strip, and the process/port/service tables should stack into
+cards with their action buttons visible (no row buttons hidden off-screen).
+
+### Remote / phone testing
+
+The binary binds `0.0.0.0:8080`, so no port-forward is needed on Tailscale.
+
+```bash
+ss -ltnp | grep :8080                     # expect 0.0.0.0:8080
+tailscale ip -4                           # e.g. 100.87.73.24
+curl -s "http://$(tailscale ip -4):8080/api/health" | jq .
+
+# Open on the phone:
+# http://<tailscale-ip>:8080
+```
+
+If the phone cannot connect: confirm Tailscale is up on both devices
+(`tailscale status`), then check the host firewall (`sudo ufw status`). The
+dashboard has no login, so restrict the port to `100.64.0.0/10` if the LAN is
+untrusted.
 
 ---
 
@@ -258,6 +279,8 @@ Typical release binary: **~5 MB**, **~3.7 MB stripped**, RSS: **~15–25 MB**.
 | Issue | Fix |
 |-------|-----|
 | `Address already in use` | Stop the other instance: `ss -ltnp \| grep :8080` |
+| Phone cannot connect over Tailscale | Check `tailscale status`, `ss -ltnp \| grep :8080` (must be `0.0.0.0:8080`), and firewall rules for port 8080 |
+| Layout looks cramped on a phone | Verify `viewport-fit=cover` is present and test at 360–430 px; headers hide uptime/palette below 520 px |
 | Docker list/logs empty | Install Docker and add the user to the `docker` group |
 | No temperatures | CPU/board sensors may be absent in VMs; check `sensors` |
 | No battery data | Desktop hardware returns empty arrays (expected) |

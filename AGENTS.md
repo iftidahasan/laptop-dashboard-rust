@@ -9,8 +9,8 @@
 - ❌ Add build steps (npm, webpack, vite, etc.) — frontend is static; Chart.js is vendored under `static/vendor/`
 - ❌ Split `main.rs` into multiple files — single-file deployable binary is a feature
 - ❌ Add external runtime dependencies — only `sysinfo`, `axum`, `tokio`, `serde`, `uuid`, `tower-http`, `tracing`, `futures-util`, `anyhow`
-- ❌ Change bind address from `127.0.0.1:8080` — security by design (hardcoded)
-- ❌ Add authentication/HTTPS — not the threat model
+- ❌ Change bind address from `0.0.0.0:8080` — Tailscale/phone access is a feature
+- ❌ Add authentication/HTTPS — not the threat model; document trusted-network use instead
 - ❌ Let mutating endpoints run without the CSRF header or argument validation
 
 ### DO
@@ -19,6 +19,7 @@
 - ✅ Broadcast via `tokio::sync::broadcast` channel
 - ✅ Require `X-Requested-With`/`X-CSRF-Token` on every POST and allowlist actions/units/signals
 - ✅ Update `docs/api.md` when adding WS message types or REST endpoints
+- ✅ Keep the UI usable at 360–430 px: no horizontal page scroll, 40 px header/tab controls (30 px dense row actions), safe-area insets
 - ✅ Test with `cargo test`, `cargo clippy`, and manual `curl`/`websocat`
 
 ## Architecture Notes
@@ -222,7 +223,9 @@ systemctl --user disable laptop-dashboard.service
 - User-level service (no sudo needed)
 - Runs on user login, stops on logout (unless `linger` enabled)
 - `Restart=always` — auto-recovers from crashes
-- Binds to `127.0.0.1:8080` — no port conflicts if only one instance
+- Binds to `0.0.0.0:8080` — reachable via loopback, Tailscale, and LAN
+- Remote/phone access is the point; no auth, so keep it on a trusted tailnet
+  or firewall the port (`sudo ufw allow from 100.64.0.0/10 to any port 8080`)
 
 **To run across reboots without login:**
 ```bash

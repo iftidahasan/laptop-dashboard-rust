@@ -2714,7 +2714,7 @@ async fn api_openapi() -> impl IntoResponse {
             "version": env!("CARGO_PKG_VERSION"),
             "description": "Local-only system monitoring API. All control endpoints require the X-Requested-With header."
         },
-        "servers": [{ "url": "http://127.0.0.1:8080" }],
+        "servers": [{ "url": "/", "description": "Current host" }],
         "paths": {
             "/api/system": { "get": { "summary": "Static system information" } },
             "/api/system/details": { "get": { "summary": "Hardware, modules, packages, environment" } },
@@ -2813,8 +2813,12 @@ async fn main() -> anyhow::Result<()> {
         )
         .with_state(state);
 
-    let addr = SocketAddr::from(([127, 0, 0, 1], 8080));
+    // Bind every IPv4 interface so the dashboard is reachable over Tailscale
+    // (and the LAN). The dashboard has no authentication; keep it on a trusted
+    // tailnet and use Tailscale ACLs/firewall rules if the LAN is untrusted.
+    let addr = SocketAddr::from(([0, 0, 0, 0], 8080));
     info!("Laptop Dashboard (Rust) listening on http://{}", addr);
+    info!("Remote access: http://<tailscale-ip>:8080 (see `tailscale ip -4`)");
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
     axum::serve(listener, app).await?;

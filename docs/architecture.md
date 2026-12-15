@@ -1,6 +1,6 @@
 # Laptop System Dashboard (Rust)
 
-A real-time, local-only system monitoring dashboard for Linux. Built with
+A real-time system monitoring dashboard for Linux. Built with
 **Axum**, **sysinfo**, and **tokio** — one binary, no frontend build step, no
 runtime services.
 
@@ -24,8 +24,8 @@ runtime services.
 | **Logs** | journalctl, dmesg, docker logs; unit/priority/line filters, search highlighting, auto-scroll, export |
 | **System** | DMI hardware summary, kernel cmdline, modules, filtered environment, package count |
 | **Control** | Display, volume, brightness, media, mic, Bluetooth, keyboard backlight, lock/sleep/hibernate, power profile |
-| **UX** | Dark/light/auto themes, compact/wide/full widths, high contrast, reduced motion, keyboard shortcuts, command palette, threshold alerts, responsive mobile layout |
-| **Security** | Binds `127.0.0.1:8080`; CSRF header + allowlists on all mutating endpoints |
+| **UX** | Dark/light/auto themes, compact/wide/full widths, high contrast, reduced motion, keyboard shortcuts, command palette, threshold alerts, phone layout with 2×2 stat cards, touch targets, scrollable tabs, stacked process/service/port cards, bottom-sheet dialogs, safe-area insets |
+| **Security** | Binds `0.0.0.0:8080` for loopback + Tailscale/LAN access; CSRF header + allowlists on all mutating endpoints; no auth |
 
 ---
 
@@ -38,7 +38,8 @@ cargo build --release
 # Run
 ./target/release/laptop-dashboard
 
-# Open http://127.0.0.1:8080
+# Local: http://127.0.0.1:8080
+# Phone: http://<tailscale-ip>:8080  (tailscale ip -4)
 ```
 
 Or use `./run.sh`.
@@ -235,9 +236,11 @@ strip target/release/laptop-dashboard
 
 ## Security Notes
 
-- **Localhost only**: hardcoded `127.0.0.1:8080`; no network exposure.
-- **No authentication/TLS**: single-user local tool; use an SSH tunnel for remote
-  access (`ssh -L 8080:localhost:8080 user@host`).
+- **All IPv4 interfaces**: hardcoded `0.0.0.0:8080` so the dashboard works on
+  loopback, over Tailscale, and on the LAN.
+- **No authentication/TLS**: single-user trusted-network tool. Keep it on a
+  private tailnet (Tailscale ACLs) or firewall port 8080. An SSH tunnel also
+  works (`ssh -L 8080:localhost:8080 user@host`).
 - **Mutating endpoints** (`/api/control`, `/api/process/kill`,
   `/api/service/action`) require a CSRF header and validate every action,
   service name, PID and signal against allowlists.

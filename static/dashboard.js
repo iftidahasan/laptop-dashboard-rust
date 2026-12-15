@@ -209,6 +209,8 @@ class Dashboard {
         root.dataset.theme = resolved;
         root.dataset.width = this.settings.width;
         root.dataset.contrast = this.settings.contrast;
+        document.querySelector('meta[name="theme-color"]')
+            ?.setAttribute('content', resolved === 'dark' ? '#0b0f14' : '#f4f6f9');
         const themeButton = $('theme-btn');
         if (themeButton) {
             themeButton.textContent = resolved === 'dark' ? '☀️' : '🌙';
@@ -230,6 +232,7 @@ class Dashboard {
 
     init() {
         this.applyTheme();
+        this.syncHeaderHeight();
         this.setupTabs();
         this.setupFilters();
         this.setupSettings();
@@ -240,6 +243,9 @@ class Dashboard {
         this.setupChartControls();
         this.setupLogControls();
         this.initCharts();
+        const resizeCharts = () => Object.values(this.charts).forEach((chart) => chart?.resize());
+        window.addEventListener('resize', debounce(resizeCharts, 150), { passive: true });
+        window.addEventListener('orientationchange', () => setTimeout(resizeCharts, 300));
         this.startClock();
         this.renderAlerts();
         if (this.settings.theme === 'auto') {
@@ -249,6 +255,23 @@ class Dashboard {
         }
         this.connectWS();
         $('footer-version').textContent = `v${this.settingsVersion || '0.1.0'} · local`;
+    }
+
+    syncHeaderHeight() {
+        const header = document.querySelector('.app-header');
+        if (!header) return;
+        const apply = () => {
+            // Keep this separate from --header-h: that token sets the header's
+            // own min-height, so feeding the measured height back into it
+            // would make the header grow on every ResizeObserver callback.
+            document.documentElement.style.setProperty('--header-offset', `${Math.round(header.getBoundingClientRect().height)}px`);
+        };
+        apply();
+        if (typeof ResizeObserver !== 'undefined') {
+            new ResizeObserver(apply).observe(header);
+        }
+        window.addEventListener('resize', apply, { passive: true });
+        window.addEventListener('orientationchange', apply);
     }
 
     startClock() {
@@ -881,7 +904,25 @@ class Dashboard {
                 this.switchTab(this.tabButtons[next].dataset.tab);
             });
         });
-        this.switchTab('charts');
+        const initial = TABS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'charts';
+        this.switchTab(initial);
+        window.addEventListener('hashchange', () => {
+            const tab = location.hash.slice(1);
+            if (TABS.includes(tab) && tab !== this.activeTab) this.switchTab(tab);
+        });
+    }
+
+    scrollTabIntoView(button) {
+        const bar = button?.parentElement;
+        if (!bar) return;
+        const pad = 8;
+        const barRect = bar.getBoundingClientRect();
+        const btnRect = button.getBoundingClientRect();
+        if (btnRect.left < barRect.left + pad) {
+            bar.scrollBy({ left: btnRect.left - barRect.left - pad, behavior: 'smooth' });
+        } else if (btnRect.right > barRect.right - pad) {
+            bar.scrollBy({ left: btnRect.right - barRect.right + pad, behavior: 'smooth' });
+        }
     }
 
     switchTab(tab) {
@@ -891,6 +932,7 @@ class Dashboard {
             const selected = button.dataset.tab === tab;
             button.setAttribute('aria-selected', String(selected));
             button.tabIndex = selected ? 0 : -1;
+            if (selected) this.scrollTabIntoView(button);
         });
         TABS.forEach((name) => {
             const panel = $(`tab-${name}`);
@@ -904,7 +946,7 @@ class Dashboard {
         }
         if (tab === 'battery' || tab === 'charts') {
             requestAnimationFrame(() => {
-                [this.charts.battery, this.charts.ram, this.charts.cpu, this.charts.mem].forEach((chart) => chart?.resize());
+                Object.values(this.charts).forEach((chart) => chart?.resize());
             });
         }
         history.replaceState(null, '', `#${tab}`);

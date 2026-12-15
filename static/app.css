@@ -95,11 +95,16 @@
 *::before,
 *::after { box-sizing: border-box; }
 
-html { scroll-behavior: smooth; }
+html {
+    scroll-behavior: smooth;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+}
 
 body {
     margin: 0;
     min-height: 100vh;
+    min-height: 100dvh;
     background: var(--bg);
     color: var(--text);
     font-family: var(--font);
@@ -112,7 +117,7 @@ body {
 h1, h2, h3, h4 { margin: 0; font-weight: 600; letter-spacing: -0.01em; }
 p { margin: 0; }
 a { color: var(--accent); }
-canvas { display: block; }
+canvas { display: block; max-width: 100%; }
 .mono { font-family: var(--font-mono); }
 .muted { color: var(--text-muted); }
 .small { font-size: 12px; }
@@ -182,6 +187,13 @@ canvas { display: block; }
     align-items: center;
     gap: var(--space-3);
     min-width: 0;
+}
+
+#hostname {
+    max-width: 110px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .brand-mark {
@@ -267,6 +279,8 @@ canvas { display: block; }
     justify-content: center;
     gap: 6px;
     white-space: nowrap;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
 }
 
 .btn:hover, .icon-btn:hover {
@@ -318,21 +332,22 @@ canvas { display: block; }
     width: 100%;
     max-width: var(--shell-max);
     margin: 0 auto;
-    padding-left: var(--space-4);
-    padding-right: var(--space-4);
+    padding-left: max(var(--space-4), env(safe-area-inset-left));
+    padding-right: max(var(--space-4), env(safe-area-inset-right));
 }
 
 main.shell {
     padding-top: var(--space-4);
-    padding-bottom: var(--space-6);
+    padding-bottom: max(var(--space-6), calc(env(safe-area-inset-bottom) + var(--space-4)));
     display: flex;
     flex-direction: column;
     gap: var(--space-4);
 }
 
+/* Two compact cards per row on phones so tabs stay close to the fold. */
 .cards {
     display: grid;
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: var(--space-4);
 }
 
@@ -348,6 +363,7 @@ main.shell {
     border: 1px solid var(--border);
     border-radius: var(--radius);
     padding: var(--space-4);
+    min-width: 0;
 }
 
 .stat-card {
@@ -422,10 +438,14 @@ main.shell {
     overflow-x: auto;
     border-bottom: 1px solid var(--border);
     position: sticky;
-    top: var(--header-h);
+    top: var(--header-offset, var(--header-h));
     z-index: 20;
     background: var(--bg-elevated);
     scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-x: contain;
+    scroll-snap-type: x proximity;
+    scroll-padding-inline: var(--space-2);
 }
 .tabbar::-webkit-scrollbar { display: none; }
 
@@ -438,8 +458,12 @@ main.shell {
     border: 1px solid transparent;
     border-radius: var(--radius-sm);
     padding: 7px 12px;
+    min-height: 36px;
     cursor: pointer;
     white-space: nowrap;
+    scroll-snap-align: start;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
     transition: color 0.15s, background 0.15s, border-color 0.15s;
 }
 .tab-btn:hover { color: var(--text); background: var(--bg-hover); }
@@ -540,7 +564,13 @@ main.shell {
 .switch input { accent-color: var(--accent); }
 
 /* ---------- Tables ---------- */
-.table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.table-wrap {
+    overflow-x: auto;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-x: contain;
+}
 
 table { width: 100%; border-collapse: collapse; font-size: 12px; }
 
@@ -638,6 +668,7 @@ mark { background: var(--yellow-soft); color: inherit; border-radius: 2px; paddi
     border: 1px solid var(--border);
     border-radius: var(--radius);
     padding: var(--space-3) var(--space-4) var(--space-4);
+    min-width: 0;
 }
 .chart-card-head {
     display: flex;
@@ -647,7 +678,7 @@ mark { background: var(--yellow-soft); color: inherit; border-radius: 2px; paddi
     margin-bottom: var(--space-2);
     flex-wrap: wrap;
 }
-.chart-box { position: relative; height: 220px; }
+.chart-box { position: relative; height: 220px; min-width: 0; }
 .chart-box.tall { height: 260px; }
 
 /* ---------- Sensors / battery / network cards ---------- */
@@ -665,6 +696,7 @@ mark { background: var(--yellow-soft); color: inherit; border-radius: 2px; paddi
     display: flex;
     flex-direction: column;
     gap: var(--space-2);
+    min-width: 0;
     transition: border-color 0.15s;
 }
 .tile:hover { border-color: var(--border-strong); }
@@ -872,8 +904,8 @@ mark { background: var(--yellow-soft); color: inherit; border-radius: 2px; paddi
 /* ---------- Toasts ---------- */
 .toast-stack {
     position: fixed;
-    right: var(--space-4);
-    bottom: var(--space-4);
+    right: max(var(--space-4), env(safe-area-inset-right));
+    bottom: max(var(--space-4), calc(env(safe-area-inset-bottom) + var(--space-2)));
     z-index: 150;
     display: flex;
     flex-direction: column;
@@ -949,7 +981,6 @@ mark { background: var(--yellow-soft); color: inherit; border-radius: 2px; paddi
 
 /* ---------- Responsive ---------- */
 @media (min-width: 640px) {
-    .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .chart-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .chart-grid .chart-card.span-2 { grid-column: span 2; }
 }
@@ -975,17 +1006,156 @@ mark { background: var(--yellow-soft); color: inherit; border-radius: 2px; paddi
     .input-search { width: 100%; }
     .toolbar { width: 100%; }
     .toolbar .input, .toolbar .select { flex: 1 1 130px; width: auto; }
-    .stat-value { font-size: 19px; }
-    .header-actions { gap: 4px; }
+    .header-actions { gap: 6px; }
     .ws-status { padding: 4px 8px; }
     .ws-status #ws-text { display: none; }
+    .brand { gap: var(--space-2); }
+    .card { padding: var(--space-3); }
+    .stat-value { font-size: 19px; }
+
+    /* Touch-sized controls */
+    .btn, .icon-btn { min-height: 40px; }
+    .icon-btn { width: 40px; height: 40px; }
+    .btn-sm { min-height: 30px; }
+    .row-actions .btn { min-height: 30px; padding: 4px 9px; }
+    .tab-btn { min-height: 40px; padding: 8px 12px; }
+    .tab-btn .kbd { display: none; }
+    .range-btn { min-height: 32px; padding: 6px 9px; font-size: 11px; }
+    .input, .select, .palette-search { font-size: 16px; padding: 9px 10px; }
+    .palette-search { padding: var(--space-4); }
+
+    .chart-box { height: 200px; }
+    .chart-box.tall { height: 230px; }
+    .modal-body { padding: var(--space-3); }
+    .modal-foot { padding: var(--space-3); }
 }
 
 @media (max-width: 520px) {
     .col-low { display: none; }
-    .modal-backdrop { padding: 4vh 8px 8px; }
-    .modal { max-height: 92vh; }
-    .tab-btn { padding: 6px 9px; }
+    #uptime, #palette-btn { display: none; }
+
+    .cards { gap: var(--space-2); }
+    .stat-chart { height: 54px; margin: 6px 0; }
+    .stat-value { font-size: 18px; }
+    .stat-label { font-size: 10px; }
+    .stat-foot { gap: 8px; font-size: 10px; }
+
+    .tile-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .tile { padding: 10px; gap: 6px; }
+    .tile-value { font-size: 18px; }
+    .info-grid { gap: 10px; }
+
+    .chart-box { height: 185px; }
+    .chart-box.tall { height: 210px; }
+    .battery-ring { width: 132px; height: 132px; }
+    .battery-ring-inner .pct { font-size: 28px; }
+    .log-output { max-height: 55dvh; }
+
+    /* Phones get a bottom sheet instead of a floating dialog. */
+    .modal-backdrop { padding: 0; align-items: flex-end; }
+    .modal {
+        max-height: 92dvh;
+        max-width: 100%;
+        border-radius: 16px 16px 0 0;
+        border-bottom: 0;
+    }
+    .modal-backdrop.palette-backdrop { align-items: flex-start; padding: 8vh 8px 8px; }
+    .modal-backdrop.palette-backdrop .modal {
+        border-radius: var(--radius);
+        border-bottom: 1px solid var(--border);
+    }
+    .modal-foot { padding-bottom: max(var(--space-3), env(safe-area-inset-bottom)); }
+
+    .toast-stack { left: 12px; right: 12px; max-width: none; }
+    .tab-btn { padding: 8px 10px; }
+}
+
+/* Phones: action tables and the control grid become stacked cards so row
+   buttons stay on screen instead of hiding behind horizontal scrolling. */
+@media (max-width: 600px) {
+    #control-grid { grid-template-columns: minmax(0, 1fr); }
+    #control-grid .flex { flex-wrap: wrap; }
+    #control-grid .btn { flex: 1 1 84px; }
+    #control-grid > .card > .btn { width: 100%; }
+
+    #processes-table, #ports-table, #services-table,
+    #processes-table tbody, #ports-table tbody, #services-table tbody {
+        display: block;
+    }
+    #processes-table thead, #ports-table thead, #services-table thead { display: none; }
+    #processes-table tbody tr, #ports-table tbody tr, #services-table tbody tr {
+        display: grid;
+        align-items: center;
+        gap: 6px 8px;
+        padding: 10px 12px;
+        border-bottom: 1px solid var(--border);
+    }
+    #processes-table tbody tr:last-child,
+    #ports-table tbody tr:last-child,
+    #services-table tbody tr:last-child { border-bottom: 0; }
+    #processes-table td, #ports-table td, #services-table td {
+        display: block;
+        min-width: 0;
+        padding: 0;
+        border: 0;
+    }
+    #processes-table td[colspan], #ports-table td[colspan], #services-table td[colspan] {
+        grid-column: 1 / -1;
+    }
+    #processes-table .col-mid, #ports-table .col-mid { display: none; }
+    #processes-table .col-low, #ports-table .col-low, #services-table .col-low { display: none; }
+
+    /* Processes: name + kill, then PID / CPU / MEM. */
+    #processes-table tbody tr {
+        grid-template-columns: auto minmax(0, 1fr) auto auto;
+        grid-template-areas:
+            "name name name action"
+            "pid cpu mem mem";
+    }
+    #processes-table td:nth-child(1) { grid-area: pid; }
+    #processes-table td:nth-child(2) { grid-area: name; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+    #processes-table td:nth-child(3) { grid-area: cpu; }
+    #processes-table td:nth-child(4) { grid-area: mem; }
+    #processes-table td:nth-child(9) { grid-area: action; justify-self: end; }
+    #processes-table td:nth-child(1)::before,
+    #processes-table td:nth-child(3)::before,
+    #processes-table td:nth-child(4)::before {
+        color: var(--text-muted);
+        font-size: 10px;
+        font-weight: 500;
+        letter-spacing: 0.05em;
+        text-transform: uppercase;
+    }
+    #processes-table td:nth-child(1)::before { content: "PID "; }
+    #processes-table td:nth-child(3)::before { content: "CPU "; }
+    #processes-table td:nth-child(4)::before { content: "MEM "; }
+
+    /* Ports: port + protocol + process + kill, then service name. */
+    #ports-table tbody tr {
+        grid-template-columns: auto auto minmax(0, 1fr) auto;
+        grid-template-areas:
+            "port proto process action"
+            "service service service service";
+    }
+    #ports-table td:nth-child(1) { grid-area: port; font-size: 13px; font-weight: 600; }
+    #ports-table td:nth-child(2) { grid-area: service; color: var(--text-muted); font-size: 11px; }
+    #ports-table td:nth-child(3) { grid-area: proto; }
+    #ports-table td:nth-child(6) { grid-area: process; overflow-wrap: anywhere; }
+    #ports-table td:nth-child(9) { grid-area: action; justify-self: end; }
+
+    /* Services: name, badges, then the action buttons on their own row. */
+    #services-table tbody tr {
+        grid-template-columns: auto minmax(0, 1fr);
+        grid-template-areas:
+            "name name"
+            "type status"
+            "action action";
+    }
+    #services-table td:nth-child(1) { grid-area: name; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+    #services-table td:nth-child(2) { grid-area: type; justify-self: start; }
+    #services-table td:nth-child(3) { grid-area: status; justify-self: start; }
+    #services-table td:nth-child(5) { grid-area: action; }
+    #services-table .row-actions { flex-wrap: wrap; justify-content: flex-start; }
 }
 
 /* ---------- Accessibility preferences ---------- */

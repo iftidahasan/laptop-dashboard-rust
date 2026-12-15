@@ -1,11 +1,13 @@
 # API Reference — Laptop Dashboard
 
-Local-only JSON API + WebSocket feed. The server binds to `127.0.0.1:8080` and
-never leaves the loopback interface.
+JSON API + WebSocket feed. The server binds to `0.0.0.0:8080`, so it is
+reachable through loopback, Tailscale, and the LAN.
 
 - Interactive endpoint list: <http://127.0.0.1:8080/api/docs>
 - OpenAPI document: <http://127.0.0.1:8080/api/openapi.json>
 - Prometheus scrape target: <http://127.0.0.1:8080/metrics>
+- From a phone/Tailscale device, replace `127.0.0.1` with `tailscale ip -4`
+  output (e.g. `http://100.x.y.z:8080`).
 
 ---
 
@@ -16,6 +18,7 @@ never leaves the loopback interface.
 | Content type | `application/json` for all REST endpoints except `/metrics` (`text/plain; version=0.0.4`) |
 | CSRF guard | Every `POST` must include `X-Requested-With: XMLHttpRequest` **or** `X-CSRF-Token: <anything>` |
 | Validation | Service names, actions, signals, units and priorities are allowlisted/validated server-side |
+| Auth | None. CSRF headers block cross-site form posts but are not a login; keep the port on a trusted tailnet/LAN |
 | Errors | JSON body `{ "success": false, "message": "..." }`; no structured error envelope |
 | Status codes | `200` on success (including rejected control actions), `404` for unknown paths/static files |
 
@@ -537,4 +540,6 @@ async fn main() -> anyhow::Result<()> {
 | `200` | Handled request; control failures are reported in JSON |
 | `404` | Unknown route or missing static file |
 
-There is no rate limiting: the server is loopback-only and single-user.
+There is no rate limiting or authentication: the server is single-user and
+intended for a trusted tailnet/LAN. Anyone who can reach port 8080 can read
+metrics and invoke the CSRF-guarded control endpoints.

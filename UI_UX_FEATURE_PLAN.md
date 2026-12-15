@@ -290,14 +290,14 @@ no CDN or web-font requests remain.
 | 1.4 Screen-reader announcements for WS updates | Polite live region announces connection loss/restore and host on connect; per-5s metric spam intentionally omitted |
 | 2.1 Open files / connections per process | Not implemented (requires `lsof`) |
 | 2.5 Per-interface bandwidth history chart | Per-interface live rates exist; the history chart is aggregate |
-| 2.5 Public IP display with cache | Not implemented (would break loopback-only privacy) |
+| 2.5 Public IP display with cache | Not implemented (not needed for Tailscale/LAN access) |
 | 3.2 Dedicated GPU tab | GPU tiles live in Sensors via `nvidia-smi`/`rocm-smi`; no per-process GPU usage or Intel `intel_gpu_top` |
 | 3.4 Export selection | Export writes all loaded log lines, not a selection |
 | 4.1 Webhook channel, per-rule snooze | Not implemented; browser toast + Notification + 5-minute per-rule cooldown exist |
 | 4.2 IndexedDB persistence, compare view | Not implemented; history is in-memory with configurable retention, CSV export available |
-| 4.3 Multi-host / SSH | Deferred — conflicts with the loopback-only design |
+| 4.3 Multi-host / SSH | Deferred — single-host phone access works over Tailscale; multi-host still out of scope |
 | 4.4 Custom dashboards | Deferred |
-| 5.2 API key auth, alert webhooks | Not implemented — local-only threat model |
+| 5.2 API key auth, alert webhooks | Not implemented — trusted tailnet/LAN threat model; firewall or Tailscale ACLs instead |
 | 5.3 Virtual scrolling, WS compression, lazy tab init | Not implemented; tables are capped (top 100 processes) and tabs render from one snapshot |
 | 5.4 Playwright E2E / visual / load tests | Headless Chrome CDP smoke checks run manually; no repo test suite |
 | Success metrics (Lighthouse, TTI, load) | Zero console errors and no mobile horizontal scroll verified; Lighthouse/TTI/load not measured |
