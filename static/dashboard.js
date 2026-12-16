@@ -1009,7 +1009,7 @@ class Dashboard {
         }
     }
 
-    switchTab(tab) {
+    async switchTab(tab) {
         if (!TABS.includes(tab)) return;
         if (this.termFullscreen && tab !== 'terminal') this.exitTermFullscreen();
         this.activeTab = tab;
