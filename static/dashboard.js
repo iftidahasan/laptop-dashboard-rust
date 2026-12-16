@@ -1998,7 +1998,7 @@ class Dashboard {
         }
     }
 
-    openPortalQR(tunnel) {
+    async openPortalQR(tunnel) {
         if (!tunnel.public_url) {
             this.toast('No public URL to show QR for', 'error');
             return;
