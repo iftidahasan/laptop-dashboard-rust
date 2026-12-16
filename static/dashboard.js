@@ -7,7 +7,21 @@
 const $ = (id) => document.getElementById(id);
 const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
 
-const TABS = ['charts', 'processes', 'ports', 'services', 'apps', 'sensors', 'battery', 'disks', 'network', 'logs', 'system', 'control'];
+const TABS = ['charts', 'processes', 'ports', 'services', 'apps', 'sensors', 'battery', 'disks', 'network', 'logs', 'system', 'control', 'terminal', 'portal'];
+const MAX_TERMINALS = 8;
+const TERM_KEYS = {
+    esc: '\x1b',
+    tab: '\t',
+    ctrlc: '\x03',
+    left: '\x1b[D',
+    up: '\x1b[A',
+    down: '\x1b[B',
+    right: '\x1b[C',
+    pipe: '|',
+    tilde: '~',
+    slash: '/',
+    dash: '-',
+};
 const DEFAULT_SETTINGS = {
     theme: 'auto',
     width: 'wide',
@@ -141,7 +155,14 @@ class Dashboard {
             battery: null,
             disks: [],
             network: null,
+            tunnels: [],
         };
+
+        this.portalView = localStorage.getItem('ld.portal.view') || 'cards';
+        this.portalProviders = [];
+        this.portalSuggestions = [];
+        this.portalDefaultProvider = null;
+        this.portalEditingId = null;
 
         this.history = {
             t: [],
@@ -171,6 +192,33 @@ class Dashboard {
         this.paletteIndex = 0;
         this.paletteItems = [];
         this.lastAnnounce = 0;
+
+        this.terminals = [];
+        this.activeTermId = null;
+        this.termCounter = 0;
+        this.termPendingSeq = 0;
+        this.termStatus = 'idle';
+        this.termEncoder = new TextEncoder();
+        this.termFitRaf = 0;
+        this.termResizeObserver = null;
+        this.termConfig = this.loadTermConfig();
+        this.termFontSize = this.termConfig.fontSize
+            || (window.matchMedia('(max-width: 720px)').matches ? 12 : 14);
+        this.termFullscreen = false;
+        this.termNativeFs = false;
+        this.termSaveTimer = null;
+        this.termSettingsWarned = false;
+        this.termTouch = null;
+        this.termLastTouchAt = 0;
+        this.termLastPointerId = null;
+        this.termSessionSaveTimer = null;
+        this.termRestorePromise = null;
+        this.termUnloading = false;
+        const savedTermMeta = this.loadTermSessionMeta();
+        savedTermMeta.sessions.forEach((entry) => {
+            const n = Number(entry.number);
+            if (Number.isFinite(n) && n > this.termCounter) this.termCounter = Math.floor(n);
+        });
         this.init();
     }
 
@@ -219,6 +267,7 @@ class Dashboard {
             themeButton.title = `Switch to ${resolved === 'dark' ? 'light' : 'dark'} theme (T)`;
         }
         this.updateChartTheme();
+        this.applyTerminalTheme();
     }
 
     toggleTheme() {
@@ -234,6 +283,7 @@ class Dashboard {
     init() {
         this.applyTheme();
         this.syncHeaderHeight();
+        this.setupTerminal();
         this.setupTabs();
         this.setupFilters();
         this.setupSettings();
@@ -244,6 +294,7 @@ class Dashboard {
         this.setupChartControls();
         this.setupLogControls();
         this.setupApps();
+        this.setupPortal();
         this.initCharts();
         const resizeCharts = () => Object.values(this.charts).forEach((chart) => chart?.resize());
         window.addEventListener('resize', debounce(resizeCharts, 150), { passive: true });
@@ -406,6 +457,10 @@ class Dashboard {
                 this.state.details = message.data;
                 this.renderSystem();
                 break;
+            case 'Tunnels':
+                this.state.tunnels = message.data || [];
+                if (this.activeTab === 'portal') this.renderPortal();
+                break;
             default:
                 break;
         }
@@ -417,6 +472,7 @@ class Dashboard {
         this.state.sensors = data.sensors;
         this.state.battery = data.battery;
         this.state.network = data.network;
+        this.state.tunnels = data.tunnels || [];
 
         $('hostname').textContent = data.system?.hostname || 'unknown';
         $('uptime').textContent = `up ${data.system?.uptime_human || '—'}`;
@@ -487,6 +543,7 @@ class Dashboard {
         this.pushHistory('cores', Array.isArray(r.cpu_per_core) ? r.cpu_per_core : []);
 
         $('chart-cpu-now').textContent = `${r.cpu_percent.toFixed(1)}%`;
+        $('chart-temp-now').textContent = maxTemp !== null ? `${maxTemp.toFixed(1)}°C` : '—';
         $('chart-mem-now').textContent = `${r.memory_percent.toFixed(1)}%`;
         $('chart-net-now').textContent = `↑${formatSpeed(up)} ↓${formatSpeed(down)}`;
 
@@ -626,7 +683,7 @@ class Dashboard {
             elements: { point: { radius: 0, hoverRadius: 3 }, line: { tension: 0.3, borderWidth: 2 } },
         };
 
-        const large = (canvasId, datasets, yOptions = {}, tooltipUnit = '%') => {
+        const large = (canvasId, datasets, yOptions = {}, tooltipUnit = '%', extraScales = {}) => {
             const canvas = $(canvasId);
             if (!canvas) return null;
             return new Chart(canvas, {
@@ -637,13 +694,14 @@ class Dashboard {
                     scales: {
                         ...baseLarge.scales,
                         y: { ...baseLarge.scales.y, ...yOptions },
+                        ...extraScales,
                     },
                     plugins: {
                         ...baseLarge.plugins,
                         tooltip: {
                             ...baseLarge.plugins.tooltip,
                             callbacks: {
-                                label: (ctx) => `${ctx.dataset.label || ''}: ${Number(ctx.parsed.y).toFixed(1)}${tooltipUnit}`,
+                                label: (ctx) => `${ctx.dataset.label || ''}: ${Number(ctx.parsed.y).toFixed(1)}${ctx.dataset.unit ?? tooltipUnit}`,
                             },
                         },
                     },
@@ -651,9 +709,23 @@ class Dashboard {
             });
         };
 
-        this.charts.cpu = large('cpu-chart-lg', [{
-            label: 'CPU %', data: [], borderColor: colors.accent, backgroundColor: hexToRgba(colors.accent, 0.16), fill: true,
-        }], { max: 100, min: 0 });
+        this.charts.cpu = large('cpu-chart-lg', [
+            {
+                label: 'CPU %', data: [], borderColor: colors.accent, backgroundColor: hexToRgba(colors.accent, 0.16), fill: true, yAxisID: 'y', unit: '%',
+            },
+            {
+                label: 'Temperature', data: [], borderColor: colors.red, backgroundColor: hexToRgba(colors.red, 0.10), fill: false, yAxisID: 'y1', unit: '°C',
+            },
+        ], { max: 100, min: 0 }, '%', {
+            y1: {
+                position: 'right',
+                beginAtZero: false,
+                min: 20,
+                max: 100,
+                ticks: { color: colors.text, font: { size: 10 }, callback: (value) => `${value}°C` },
+                grid: { drawOnChartArea: false },
+            },
+        });
 
         this.charts.mem = large('mem-chart-lg', [
             { label: 'Used', data: [], borderColor: colors.green, backgroundColor: hexToRgba(colors.green, 0.28), fill: true, stack: 'mem' },
@@ -665,10 +737,6 @@ class Dashboard {
             { label: 'Up', data: [], borderColor: colors.green, backgroundColor: hexToRgba(colors.green, 0.25), fill: true, stack: 'net' },
             { label: 'Down', data: [], borderColor: colors.red, backgroundColor: hexToRgba(colors.red, 0.22), fill: true, stack: 'net' },
         ], { stacked: true }, ' MB/s');
-
-        this.charts.temp = large('temp-chart-lg', [{
-            label: '°C', data: [], borderColor: colors.red, backgroundColor: hexToRgba(colors.red, 0.14), fill: true,
-        }], { min: 20, max: 100, beginAtZero: false }, '°C');
 
         this.charts.disk = large('disk-chart-lg', [{
             label: 'Disk %', data: [], borderColor: colors.yellow, backgroundColor: hexToRgba(colors.yellow, 0.16), fill: true,
@@ -698,11 +766,15 @@ class Dashboard {
             chart.options.plugins.tooltip.titleColor = colors.text;
             chart.options.plugins.tooltip.bodyColor = colors.text;
         };
-        [this.charts.cpu, this.charts.mem, this.charts.net, this.charts.temp, this.charts.disk, this.charts.cores, this.charts.battery]
+        [this.charts.cpu, this.charts.mem, this.charts.net, this.charts.disk, this.charts.cores, this.charts.battery]
             .filter(Boolean)
             .forEach((chart) => {
                 setScale(chart, 'x');
                 setScale(chart, 'y');
+                if (chart.options.scales.y1) {
+                    setScale(chart, 'y1');
+                    chart.options.scales.y1.grid.drawOnChartArea = false;
+                }
                 setLegend(chart);
                 chart.update('none');
             });
@@ -711,10 +783,15 @@ class Dashboard {
         });
         // Re-tint filled datasets so charts remain readable in both themes.
         const tints = {
-            cpu: colors.accent, mem: colors.green, net: colors.green, temp: colors.red,
+            cpu: colors.accent, mem: colors.green, net: colors.green,
             disk: colors.yellow, battery: colors.green,
         };
-        if (this.charts.cpu) this.charts.cpu.data.datasets[0].backgroundColor = hexToRgba(colors.accent, 0.16);
+        if (this.charts.cpu) {
+            this.charts.cpu.data.datasets[0].backgroundColor = hexToRgba(colors.accent, 0.16);
+            this.charts.cpu.data.datasets[1].backgroundColor = hexToRgba(colors.red, 0.10);
+            this.charts.cpu.data.datasets[0].borderColor = colors.accent;
+            this.charts.cpu.data.datasets[1].borderColor = colors.red;
+        }
         if (this.charts.mem) {
             this.charts.mem.data.datasets[0].backgroundColor = hexToRgba(colors.green, 0.28);
             this.charts.mem.data.datasets[1].backgroundColor = hexToRgba(colors.yellow, 0.22);
@@ -724,7 +801,6 @@ class Dashboard {
             this.charts.net.data.datasets[0].backgroundColor = hexToRgba(colors.green, 0.25);
             this.charts.net.data.datasets[1].backgroundColor = hexToRgba(colors.red, 0.22);
         }
-        if (this.charts.temp) this.charts.temp.data.datasets[0].backgroundColor = hexToRgba(colors.red, 0.14);
         if (this.charts.disk) this.charts.disk.data.datasets[0].backgroundColor = hexToRgba(colors.yellow, 0.16);
         if (this.charts.battery) this.charts.battery.data.datasets[0].backgroundColor = hexToRgba(colors.green, 0.16);
         Object.keys(tints).forEach((key) => this.charts[key]?.update('none'));
@@ -790,10 +866,10 @@ class Dashboard {
         };
 
         const loadSeries = this.seriesFor('cpu');
-        update(this.charts.cpu, [loadSeries]);
+        const tempSeries = this.seriesFor('temp').map((v) => (v > 0 ? v : null));
+        update(this.charts.cpu, [loadSeries, tempSeries]);
         update(this.charts.mem, [this.seriesFor('memUsed'), this.seriesFor('memCached'), this.seriesFor('memAvail')]);
         update(this.charts.net, [this.seriesFor('netUp').map((v) => v / 1024 / 1024), this.seriesFor('netDown').map((v) => v / 1024 / 1024)]);
-        update(this.charts.temp, [this.seriesFor('temp')]);
         update(this.charts.disk, [this.seriesFor('disk')]);
 
         // Per-core chart
@@ -852,7 +928,7 @@ class Dashboard {
     }
 
     exportChart(key) {
-        const map = { cpu: 'cpu', mem: 'mem', net: 'net', temp: 'temp', disk: 'disk', cores: 'cores' };
+        const map = { cpu: 'cpu', mem: 'mem', net: 'net', disk: 'disk', cores: 'cores' };
         const chart = this.charts[map[key]];
         if (!chart) {
             this.toast('Chart not available', 'warn');
@@ -935,6 +1011,7 @@ class Dashboard {
 
     switchTab(tab) {
         if (!TABS.includes(tab)) return;
+        if (this.termFullscreen && tab !== 'terminal') this.exitTermFullscreen();
         this.activeTab = tab;
         this.tabButtons.forEach((button) => {
             const selected = button.dataset.tab === tab;
@@ -952,10 +1029,30 @@ class Dashboard {
         } else {
             this.stopLogAuto();
         }
+        if (tab === 'terminal') {
+            requestAnimationFrame(() => {
+                this.updateTermViewport();
+                const session = this.getActiveTerminal();
+                if (session) {
+                    this.fitTerminal(session);
+                    this.focusTerminal(session);
+                }
+            });
+        }
         if (tab === 'battery' || tab === 'charts') {
             requestAnimationFrame(() => {
                 Object.values(this.charts).forEach((chart) => chart?.resize());
             });
+        }
+        if (tab === 'portal') {
+            if (!this.portalProviders.length) await this.loadPortalProvidersAndSuggestions();
+            this.renderPortal();
+            // Auto-switch to cards view on mobile
+            if (window.matchMedia('(max-width: 600px)').matches) {
+                this.portalView = 'cards';
+                localStorage.setItem('ld.portal.view', 'cards');
+                this.renderPortal();
+            }
         }
         history.replaceState(null, '', `#${tab}`);
     }
@@ -1456,6 +1553,865 @@ class Dashboard {
         } else {
             run();
         }
+    }
+
+    /* ---------------- Portal ---------------- */
+
+    setupPortal() {
+        // View toggle
+        $$('#portal-view-toggle .portal-view-btn').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                this.portalView = btn.dataset.portalView;
+                localStorage.setItem('ld.portal.view', this.portalView);
+                this.renderPortal();
+            });
+        });
+        // Refresh
+        $('portal-refresh')?.addEventListener('click', () => this.refreshPortal());
+        // New tunnel
+        $('portal-new')?.addEventListener('click', () => this.openPortalModal());
+        $('portal-empty-new')?.addEventListener('click', () => this.openPortalModal());
+        // Command bar
+        const cmdInput = $('portal-command-input');
+        const cmdRun = $('portal-command-run');
+        if (cmdInput && cmdRun) {
+            cmdInput.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter') {
+                    e.preventDefault();
+                    this.runPortalCommand(cmdInput.value.trim());
+                    cmdInput.value = '';
+                }
+            });
+            cmdRun.addEventListener('click', () => {
+                this.runPortalCommand(cmdInput.value.trim());
+                cmdInput.value = '';
+            });
+        }
+        // Suggestion chips click (delegated)
+        $('portal-suggestions-list')?.addEventListener('click', (e) => {
+            const chip = e.target.closest('.portal-chip');
+            if (!chip) return;
+            this.runPortalCommand(chip.dataset.cmd || chip.textContent.trim());
+        });
+        $('portal-empty-suggestions')?.addEventListener('click', (e) => {
+            const chip = e.target.closest('.portal-chip');
+            if (!chip) return;
+            this.runPortalCommand(chip.dataset.cmd || chip.textContent.trim());
+        });
+        // View-specific delegated clicks
+        $('portal-views')?.addEventListener('click', (e) => {
+            const row = e.target.closest('[data-tunnel-id]');
+            if (!row) return;
+            const id = row.dataset.tunnelId;
+            const action = e.target.dataset.portalAction;
+            if (!action) return;
+            this.portalAction(id, action, e);
+        });
+        // Modal form
+        this.setupPortalModal();
+        // QR modal
+        this.setupPortalQRModal();
+        // Command preview modal
+        this.setupPortalCommandModal();
+    }
+
+    setupPortalModal() {
+        const form = $('portal-form');
+        const providerSel = $('portal-provider');
+        const authTypeSel = $('portal-auth-type');
+        const targetServiceSel = $('portal-target-service');
+        const portInput = $('portal-port');
+        const portList = $('portal-port-list');
+
+        // Provider change -> show/hide provider-specific fields
+        providerSel?.addEventListener('change', () => this.updatePortalProviderFields(providerSel.value));
+        // Auth type change -> show/hide auth panels
+        authTypeSel?.addEventListener('change', () => this.updatePortalAuthPanels(authTypeSel.value));
+
+        form?.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            await this.savePortalTunnel();
+        });
+
+        // Route rows
+        $('portal-add-route')?.addEventListener('click', () => this.addPortalRouteRow());
+        $('portal-routes-list')?.addEventListener('click', (e) => {
+            const btn = e.target.closest('[data-route-remove]');
+            if (btn) btn.closest('.portal-route-row').remove();
+        });
+
+        // Clear expiry checkbox visibility
+        const clearWrap = $('portal-clear-expiry-wrap');
+        const clearCheck = $('portal-clear-expiry');
+        const expiryInput = $('portal-expiry');
+        expiryInput?.addEventListener('input', () => {
+            if (clearWrap) clearWrap.hidden = !expiryInput.value && !this.portalEditingId;
+        });
+    }
+
+    setupPortalQRModal() {
+        $('portal-qr-copy')?.addEventListener('click', () => this.copyPortalQRUrl());
+        $('portal-qr-open')?.addEventListener('click', () => {
+            const url = $('portal-qr-url').textContent;
+            if (url && url !== '(no public URL)') window.open(url, '_blank', 'noopener');
+        });
+    }
+
+    setupPortalCommandModal() {
+        $('portal-command-confirm')?.addEventListener('click', () => this.executePortalCommandPreview());
+    }
+
+    async refreshPortal() {
+        try {
+            const [tunnels, providers, suggestions] = await Promise.all([
+                fetch('/api/portal/tunnels').then((r) => r.json()),
+                fetch('/api/portal/providers').then((r) => r.json()),
+                fetch('/api/portal/suggestions').then((r) => r.json()),
+            ]);
+            this.state.tunnels = tunnels.tunnels || [];
+            this.portalProviders = providers.providers || [];
+            this.portalDefaultProvider = providers.default_provider || 'cloudflare';
+            this.portalSuggestions = suggestions.suggestions || [];
+            this.renderPortal();
+            this.renderPortalSuggestions();
+            this.updatePortalEmptyState();
+        } catch (error) {
+            this.toast(`Portal refresh failed: ${error.message}`, 'error');
+        }
+    }
+
+    async loadPortalProvidersAndSuggestions() {
+        try {
+            const [providers, suggestions] = await Promise.all([
+                fetch('/api/portal/providers').then((r) => r.json()),
+                fetch('/api/portal/suggestions').then((r) => r.json()),
+            ]);
+            this.portalProviders = providers.providers || [];
+            this.portalDefaultProvider = providers.default_provider || 'cloudflare';
+            this.portalSuggestions = suggestions.suggestions || [];
+            this.renderPortalProviders();
+            this.renderPortalSuggestions();
+            this.updatePortalEmptyState();
+        } catch (error) {
+            this.toast(`Failed to load portal providers: ${error.message}`, 'error');
+        }
+    }
+
+    renderPortalProviders() {
+        const sel = $('portal-provider');
+        if (!sel) return;
+        sel.innerHTML = this.portalProviders
+            .map((p) => `<option value="${escapeHtml(p.id)}"${p.ready ? '' : ' disabled'}>${escapeHtml(p.name)}${p.ready ? '' : ' (not ready)'}</option>`)
+            .join('');
+        const hint = $('portal-provider-hint');
+        if (hint) {
+            const ready = this.portalProviders.filter((p) => p.ready);
+            if (ready.length === 0) hint.textContent = 'No providers ready. Install ngrok/cloudflared/bore, and add ngrok token.';
+            else hint.textContent = ready.map((p) => p.id).join(', ') + (ready.length < this.portalProviders.length ? ' · others need setup' : '');
+        }
+    }
+
+    renderPortalSuggestions() {
+        const list = $('portal-suggestions-list');
+        const emptyList = $('portal-empty-suggestions');
+        const chips = this.portalSuggestions
+            .map((s) => {
+                const cmd = s.target_service
+                    ? `expose ${escapeHtml(s.target_service)}`
+                    : `expose port ${s.port}`;
+                return `<button class="portal-chip" data-kind="${escapeHtml(s.kind)}" data-cmd="${escapeHtml(cmd)}"><span class="portal-chip-dot"></span><span>${escapeHtml(s.title)}</span><small>${escapeHtml(s.subtitle)}</small></button>`;
+            })
+            .join('');
+        if (list) list.innerHTML = chips;
+        if (emptyList) emptyList.innerHTML = chips;
+        const cont = $('portal-suggestions');
+        if (cont) cont.hidden = !this.portalSuggestions.length;
+    }
+
+    updatePortalEmptyState() {
+        const empty = $('portal-empty');
+        const views = $('portal-views');
+        const count = this.state.tunnels.length;
+        if (count === 0) {
+            empty.hidden = false;
+            views.hidden = true;
+        } else {
+            empty.hidden = true;
+            views.hidden = false;
+        }
+    }
+
+    updatePortalProviderFields(provider) {
+        $$('#portal-form .field[data-provider-field]').forEach((f) => {
+            f.hidden = f.dataset.providerField !== provider;
+        });
+    }
+
+    updatePortalAuthPanels(authType) {
+        $$('.portal-auth-panel').forEach((p) => {
+            p.hidden = p.dataset.authField !== authType;
+        });
+        const hint = $('portal-auth-hint');
+        if (hint) {
+            const hints = {
+                none: 'Anyone with the public URL can reach this service.',
+                basic: 'Username/password enforced by the tunnel provider (ngrok) or Portal ingress proxy (others).',
+                oauth: 'OAuth via ngrok only. Leave client_id/secret blank to use ngrok\'s built-in app, or supply your own OAuth app credentials.',
+                ip: 'IP allowlist/deny enforced by ngrok (native) or Cloudflare (via Portal proxy on CF-Connecting-IP).',
+            };
+            hint.textContent = hints[authType] || '';
+        }
+        // Update basic auth password hint
+        const basicHint = $('portal-basic-hint');
+        if (basicHint) {
+            const currentProvider = $('portal-provider')?.value || '';
+            basicHint.textContent = currentProvider === 'ngrok' ? 'Min 8 chars (ngrok requirement).' : 'Min 4 chars. Leave blank on edit to keep current password.';
+        }
+    }
+
+    addPortalRouteRow(prefix = '', port = '', strip = false) {
+        const list = $('portal-routes-list');
+        if (!list) return;
+        const row = document.createElement('div');
+        row.className = 'portal-route-row';
+        row.innerHTML = `
+            <input class="input" type="text" placeholder="/path" value="${escapeHtml(prefix)}" aria-label="Path prefix" autocomplete="off" spellcheck="false" style="min-width:0">
+            <input class="input" type="number" min="1" max="65535" placeholder="port" value="${escapeHtml(port)}" aria-label="Target port" inputmode="numeric" style="width:78px;min-width:78px">
+            <label class="switch"><input type="checkbox"${strip ? ' checked' : ''}><span>strip</span></label>
+            <button class="portal-icon-btn" type="button" data-route-remove aria-label="Remove route">✕</button>
+        `;
+        list.appendChild(row);
+    }
+
+    getPortalFormData() {
+        const form = $('portal-form');
+        const name = $('portal-name').value.trim().toLowerCase();
+        const provider = $('portal-provider').value;
+        const target_service = $('portal-target-service').value || null;
+        const local_port = parseInt($('portal-port').value, 10);
+        const subdomain = $('portal-subdomain').value.trim() || null;
+        const custom_domain = $('portal-custom-domain').value.trim() || null;
+        const auth_type = $('portal-auth-type').value;
+        const scheme = 'http';
+        const auto_start = $('portal-autostart').checked;
+        const expiryInput = $('portal-expiry').value;
+        const expires_in_minutes = expiryInput ? parseInt(expiryInput, 10) : null;
+        const clear_expiry = this.portalEditingId && $('portal-clear-expiry').checked;
+
+        let auth_config = {};
+        if (auth_type === 'basic') {
+            const user = $('portal-basic-user').value.trim();
+            const pass = $('portal-basic-pass').value;
+            if (!user) throw new Error('Basic auth requires a username');
+            if (!pass && !this.portalEditingId) throw new Error('Basic auth requires a password');
+            auth_config = { username: user };
+            if (pass) auth_config.password = pass;
+        } else if (auth_type === 'oauth') {
+            const oauth_provider = $('portal-oauth-provider').value;
+            const client_id = $('portal-oauth-client-id').value.trim() || null;
+            const client_secret = $('portal-oauth-client-secret').value || null;
+            if (client_id && !client_secret) throw new Error('client_secret required when client_id is provided');
+            if (!client_id && client_secret) throw new Error('client_id required when client_secret is provided');
+            auth_config = { provider: oauth_provider };
+            if (client_id) auth_config.client_id = client_id;
+            if (client_secret) auth_config.client_secret = client_secret;
+        } else if (auth_type === 'ip') {
+            const allow = $('portal-ip-allow').value
+                .split('\n')
+                .map((s) => s.trim())
+                .filter(Boolean);
+            const deny = $('portal-ip-deny').value
+                .split('\n')
+                .map((s) => s.trim())
+                .filter(Boolean);
+            if (!allow.length) throw new Error('IP allowlist requires at least one CIDR');
+            auth_config = { allow };
+            if (deny.length) auth_config.deny = deny;
+        }
+
+        const routes = [];
+        $$('#portal-routes-list .portal-route-row').forEach((row) => {
+            const inputs = row.querySelectorAll('input');
+            const prefix = inputs[0]?.value.trim();
+            const port = parseInt(inputs[1]?.value, 10);
+            const strip = inputs[2]?.checked || false;
+            if (prefix && port) routes.push({ path_prefix: prefix, port, strip_prefix: strip });
+        });
+
+        return { name, provider, target_service, local_port, subdomain, custom_domain, auth_type, auth_config, routes, scheme, auto_start, expires_in_minutes, clear_expiry };
+    }
+
+    openPortalModal(tunnel = null) {
+        this.portalEditingId = tunnel?.id || null;
+        const title = tunnel ? 'Edit tunnel' : 'New tunnel';
+        $('portal-modal-title').textContent = title;
+        $('portal-save').textContent = tunnel ? 'Save changes' : 'Create tunnel';
+        // Reset form
+        const form = $('portal-form');
+        form?.reset();
+        // Clear route rows
+        const list = $('portal-routes-list');
+        if (list) list.innerHTML = '';
+        // Hide provider fields initially
+        this.updatePortalProviderFields('');
+        // Hide auth panels
+        this.updatePortalAuthPanels('none');
+        // Clear expiry wrap
+        $('portal-clear-expiry-wrap').hidden = true;
+        $('portal-clear-expiry').checked = false;
+        // Populate providers
+        this.renderPortalProviders();
+        // Populate target services
+        const targetSel = $('portal-target-service');
+        const apps = this.state.apps || [];
+        targetSel.innerHTML = '<option value="">— none —</option>' + apps
+            .filter((a) => a.port && a.port !== 8080)
+            .map((a) => `<option value="${escapeHtml(a.id)}">${escapeHtml(a.name)} (:${a.port})</option>`).join('');
+        // Populate port datalist
+        const portList = $('portal-port-list');
+        const allPorts = [...new Set(apps.filter((a) => a.port).map((a) => a.port))].sort((a, b) => a - b);
+        portList.innerHTML = allPorts.map((p) => `<option value="${p}">`).join('');
+
+        if (tunnel) {
+            // Fill form with tunnel data
+            $('portal-name').value = tunnel.name;
+            $('portal-provider').value = tunnel.provider;
+            this.updatePortalProviderFields(tunnel.provider);
+            if (tunnel.target_service) $('portal-target-service').value = tunnel.target_service;
+            $('portal-port').value = String(tunnel.local_port);
+            if (tunnel.subdomain) $('portal-subdomain').value = tunnel.subdomain;
+            if (tunnel.custom_domain) $('portal-custom-domain').value = tunnel.custom_domain;
+            $('portal-auth-type').value = tunnel.auth_type;
+            this.updatePortalAuthPanels(tunnel.auth_type);
+            if (tunnel.auth_type === 'basic' && tunnel.auth_config?.username) {
+                $('portal-basic-user').value = tunnel.auth_config.username;
+                // Don't prefill password
+            }
+            if (tunnel.auth_type === 'oauth' && tunnel.auth_config?.provider) {
+                $('portal-oauth-provider').value = tunnel.auth_config.provider;
+                if (tunnel.auth_config.client_id) $('portal-oauth-client-id').value = tunnel.auth_config.client_id;
+                // Don't prefill secret
+            }
+            if (tunnel.auth_type === 'ip' && tunnel.auth_config?.allow) {
+                $('portal-ip-allow').value = tunnel.auth_config.allow.join('\n');
+                if (tunnel.auth_config.deny) $('portal-ip-deny').value = tunnel.auth_config.deny.join('\n');
+            }
+            if (tunnel.routes?.length) {
+                tunnel.routes.forEach((r) => this.addPortalRouteRow(r.path_prefix, r.port, r.strip_prefix));
+            }
+            $('portal-autostart').checked = tunnel.auto_start;
+            if (tunnel.expires_at) {
+                const minutes = Math.max(1, Math.round((tunnel.expires_at - Date.now() / 1000) / 60));
+                $('portal-expiry').value = String(minutes);
+                $('portal-clear-expiry-wrap').hidden = false;
+            }
+        } else {
+            // Default provider
+            $('portal-provider').value = this.portalDefaultProvider || 'cloudflare';
+            this.updatePortalProviderFields(this.portalDefaultProvider || 'cloudflare');
+        }
+        this.showModal('portal-modal');
+    }
+
+    async savePortalTunnel() {
+        try {
+            const data = this.getPortalFormData();
+            const isEdit = !!this.portalEditingId;
+            const url = isEdit ? `/api/portal/tunnels/${encodeURIComponent(this.portalEditingId)}` : '/api/portal/tunnels';
+            const method = isEdit ? 'PATCH' : 'POST';
+            const response = await fetch(url, {
+                method,
+                headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'fetch' },
+                body: JSON.stringify(data),
+            });
+            const result = await response.json();
+            if (!result.success) throw new Error(result.message || 'Request failed');
+            this.toast(isEdit ? 'Tunnel updated' : 'Tunnel created', 'success');
+            this.hideModal('portal-modal');
+            this.portalEditingId = null;
+            await this.refreshPortal();
+        } catch (error) {
+            this.toast(error.message, 'error');
+        }
+    }
+
+    async portalAction(id, action, event) {
+        const tunnel = this.state.tunnels.find((t) => t.id === id);
+        if (!tunnel) return;
+
+        const run = async () => {
+            try {
+                let response, result;
+                if (action === 'start' || action === 'stop' || action === 'restart') {
+                    response = await fetch(`/api/portal/tunnels/${encodeURIComponent(id)}/${action}`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'fetch' },
+                    });
+                    result = await response.json();
+                } else if (action === 'delete') {
+                    this.confirm(`Delete tunnel "${tunnel.name}"?`, 'This cannot be undone. The tunnel will be stopped and removed.', async () => {
+                        response = await fetch(`/api/portal/tunnels/${encodeURIComponent(id)}`, {
+                            method: 'DELETE',
+                            headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'fetch' },
+                        });
+                        result = await response.json();
+                        if (result.success) {
+                            this.toast('Tunnel deleted', 'success');
+                            await this.refreshPortal();
+                        } else {
+                            this.toast(result.message || 'Delete failed', 'error');
+                        }
+                    });
+                    return;
+                } else if (action === 'edit') {
+                    this.openPortalModal(tunnel);
+                    return;
+                } else if (action === 'qr') {
+                    this.openPortalQR(tunnel);
+                    return;
+                } else if (action === 'copy') {
+                    if (tunnel.public_url) {
+                        await this.copyToClipboard(tunnel.public_url);
+                        this.toast('Public URL copied', 'success');
+                    }
+                    return;
+                } else if (action === 'open') {
+                    if (tunnel.public_url) window.open(tunnel.public_url, '_blank', 'noopener');
+                    return;
+                }
+                if (result?.success) {
+                    this.toast(`${action} ${tunnel.name}: ${result.message}`, 'success');
+                    await this.refreshPortal();
+                } else {
+                    this.toast(`${action} failed: ${result?.message || 'Unknown error'}`, 'error');
+                }
+            } catch (error) {
+                this.toast(`${action} failed: ${error.message}`, 'error');
+            }
+        };
+
+        if (action === 'delete' || action === 'stop') {
+            const label = action[0].toUpperCase() + action.slice(1);
+            this.confirm(`${label} "${tunnel.name}"?`, `This will ${action} the tunnel. Continue?`, run);
+        } else {
+            run();
+        }
+    }
+
+    openPortalQR(tunnel) {
+        if (!tunnel.public_url) {
+            this.toast('No public URL to show QR for', 'error');
+            return;
+        }
+        $('portal-qr-title').textContent = `${escapeHtml(tunnel.name)} · QR`;
+        $('portal-qr-img').hidden = true;
+        $('portal-qr-loading').hidden = false;
+        $('portal-qr-error').hidden = true;
+        $('portal-qr-url').textContent = tunnel.public_url;
+        this.showModal('portal-qr-modal');
+        try {
+            const response = await fetch(`/api/portal/tunnels/${encodeURIComponent(tunnel.id)}/qr`);
+            if (!response.ok) {
+                const err = await response.json();
+                throw new Error(err.message || `HTTP ${response.status}`);
+            }
+            const svg = await response.text();
+            const blob = new Blob([svg], { type: 'image/svg+xml' });
+            const url = URL.createObjectURL(blob);
+            const img = $('portal-qr-img');
+            img.onload = () => URL.revokeObjectURL(url);
+            img.src = url;
+            img.hidden = false;
+            $('portal-qr-loading').hidden = true;
+        } catch (error) {
+            $('portal-qr-loading').hidden = true;
+            $('portal-qr-error').textContent = error.message;
+            $('portal-qr-error').hidden = false;
+        }
+    }
+
+    copyPortalQRUrl() {
+        const url = $('portal-qr-url').textContent;
+        if (url && url !== '(no public URL)') {
+            this.copyToClipboard(url);
+            this.toast('URL copied', 'success');
+        }
+    }
+
+    runPortalCommand(text) {
+        if (!text) return;
+        $('portal-command-echo').textContent = text;
+        $('portal-command-preview').innerHTML = '<span class="small muted">Previewing…</span>';
+        $('portal-command-confirm').disabled = true;
+        this.showModal('portal-command-modal');
+        this.previewPortalCommand(text);
+    }
+
+    async previewPortalCommand(text) {
+        try {
+            const response = await fetch('/api/portal/command', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'fetch' },
+                body: JSON.stringify({ text, dry_run: true }),
+            });
+            const result = await response.json();
+            if (!result.success) {
+                $('portal-command-preview').innerHTML = `<div class="portal-intent-error">${escapeHtml(result.message || 'Parse failed')}</div>`;
+                $('portal-command-confirm').disabled = true;
+                return;
+            }
+            this.renderPortalIntentPreview(result);
+            $('portal-command-confirm').disabled = false;
+        } catch (error) {
+            $('portal-command-preview').innerHTML = `<div class="portal-intent-error">${escapeHtml(error.message)}</div>`;
+            $('portal-command-confirm').disabled = true;
+        }
+    }
+
+    renderPortalIntentPreview(result) {
+        const intent = result;
+        const warn = [];
+        if (intent.action === 'create' && intent.params?.provider && !this.portalProviders.find((p) => p.id === intent.params.provider && p.ready)) {
+            warn.push(`Provider "${intent.params.provider}" is not ready.`);
+        }
+        if (intent.action === 'create' && intent.params?.auth_type === 'oauth' && intent.params?.provider !== 'ngrok') {
+            warn.push('OAuth auth only works with ngrok; falling back to provider default.');
+        }
+        if (intent.action === 'create' && intent.params?.auth_type === 'ip' && !['ngrok', 'cloudflare'].includes(intent.params?.provider)) {
+            warn.push('IP allowlist only enforced by ngrok or Cloudflare.');
+        }
+        $('portal-command-preview').innerHTML = `
+            <div class="portal-intent">
+                <div class="portal-intent-head">
+                    <span class="portal-intent-action">${escapeHtml(intent.action)}</span>
+                    <span class="portal-intent-summary">${escapeHtml(intent.summary)}</span>
+                </div>
+                <div class="portal-intent-grid">
+                    ${Object.entries(intent.params || {})
+                        .filter(([k]) => k !== 'auth_config')
+                        .map(([k, v]) => `<div class="portal-intent-item"><span>${escapeHtml(k)}</span><b>${escapeHtml(String(v))}</b></div>`)
+                        .join('')}
+                    ${intent.params?.auth_config ? Object.entries(intent.params.auth_config)
+                        .filter(([k]) => k !== 'client_secret' && k !== 'password')
+                        .map(([k, v]) => `<div class="portal-intent-item"><span>${escapeHtml('auth.' + k)}</span><b>${escapeHtml(String(v))}</b></div>`)
+                        .join('') : ''}
+                </div>
+                ${warn.length ? `<div class="portal-intent-warn">⚠ ${warn.map(escapeHtml).join(' · ')}</div>` : ''}
+            </div>`;
+    }
+
+    async executePortalCommandPreview() {
+        const text = $('portal-command-echo').textContent;
+        if (!text) return;
+        this.hideModal('portal-command-modal');
+        try {
+            const response = await fetch('/api/portal/command', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'fetch' },
+                body: JSON.stringify({ text }),
+            });
+            const result = await response.json();
+            if (result.success) {
+                this.toast(result.message || `Command executed: ${result.action}`, 'success');
+                await this.refreshPortal();
+            } else {
+                this.toast(result.message || 'Command failed', 'error');
+            }
+        } catch (error) {
+            this.toast(`Command failed: ${error.message}`, 'error');
+        }
+    }
+
+    async copyToClipboard(text) {
+        let copied = false;
+        if (window.isSecureContext && navigator.clipboard?.writeText) {
+            try {
+                await navigator.clipboard.writeText(text);
+                copied = true;
+            } catch {
+                /* fallback */
+            }
+        }
+        if (!copied) copied = this.copyTextFallback(text);
+        return copied;
+    }
+
+    renderPortal() {
+        const view = this.portalView || 'cards';
+        $$('#portal-view-toggle .portal-view-btn').forEach((btn) => {
+            btn.setAttribute('aria-pressed', btn.dataset.portalView === view);
+        });
+        $('portal-view-table').hidden = view !== 'table';
+        $('portal-view-cards').hidden = view !== 'cards';
+        $('portal-view-map').hidden = view !== 'map';
+        if (view === 'table') this.renderPortalTable();
+        else if (view === 'cards') this.renderPortalCards();
+        else if (view === 'map') this.renderPortalMap();
+        $('portal-count').textContent = String(this.state.tunnels.length);
+        const running = this.state.tunnels.filter((t) => t.status === 'running').length;
+        const starting = this.state.tunnels.filter((t) => t.status === 'starting' || t.status === 'restarting' || t.status === 'waiting_for_service').length;
+        const error = this.state.tunnels.filter((t) => t.status === 'error').length;
+        $('portal-summary').textContent = this.state.tunnels.length
+            ? `${running} running${starting ? ` · ${starting} starting` : ''}${error ? ` · ${error} error` : ''}`
+            : '—';
+    }
+
+    renderPortalTable() {
+        const table = $('portal-view-table');
+        if (!table) return;
+        const tunnels = this.state.tunnels || [];
+        if (!tunnels.length) {
+            table.innerHTML = '<div class="empty" style="padding:32px"><span class="empty-icon">🚇</span><span>No tunnels configured.</span></div>';
+            return;
+        }
+        table.innerHTML = `
+            <div class="portal-table-wrap">
+                <table id="portal-table">
+                    <thead>
+                        <tr>
+                            <th>Tunnel</th>
+                            <th class="num">Port</th>
+                            <th>Provider</th>
+                            <th>Auth</th>
+                            <th class="col-mid">Public URL</th>
+                            <th class="col-mid">Health</th>
+                            <th class="col-mid">Traffic (req/min · in/out)</th>
+                            <th class="col-low">Expiry</th>
+                            <th class="col-low">Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        ${tunnels.map((t) => this.renderPortalTableRow(t)).join('')}
+                    </tbody>
+                </table>
+            </div>`;
+    }
+
+    renderPortalTableRow(t) {
+        const statusTone = t.status === 'running' ? 'green' : t.status === 'error' ? 'red' : t.status === 'starting' || t.status === 'restarting' || t.status === 'waiting_for_service' ? 'yellow' : 'muted';
+        const healthTone = t.health === 'healthy' ? 'green' : t.health === 'unhealthy' ? 'red' : t.health === 'checking' ? 'yellow' : 'muted';
+        const urlHtml = t.public_url
+            ? `<a class="portal-url-inline" href="${escapeHtml(t.public_url)}" target="_blank" rel="noopener">${escapeHtml(t.public_url)}</a>`
+            : '<span class="muted">—</span>';
+        const actions = `
+            <div class="row-actions">
+                ${t.status !== 'running' ? `<button class="btn btn-sm btn-primary" type="button" data-portal-action="start" data-tunnel-id="${escapeHtml(t.id)}">Start</button>` : ''}
+                ${t.status === 'running' ? `<button class="btn btn-sm" type="button" data-portal-action="stop" data-tunnel-id="${escapeHtml(t.id)}">Stop</button>` : ''}
+                ${t.status !== 'stopped' ? `<button class="btn btn-sm" type="button" data-portal-action="restart" data-tunnel-id="${escapeHtml(t.id)}">Restart</button>` : ''}
+                <button class="btn btn-sm" type="button" data-portal-action="edit" data-tunnel-id="${escapeHtml(t.id)}">Edit</button>
+                ${t.public_url ? `<button class="btn btn-sm" type="button" data-portal-action="qr" data-tunnel-id="${escapeHtml(t.id)}">QR</button>` : ''}
+                ${t.public_url ? `<button class="btn btn-sm" type="button" data-portal-action="copy" data-tunnel-id="${escapeHtml(t.id)}">Copy</button>` : ''}
+                ${t.public_url ? `<button class="btn btn-sm" type="button" data-portal-action="open" data-tunnel-id="${escapeHtml(t.id)}">Open</button>` : ''}
+                <button class="btn btn-sm btn-danger" type="button" data-portal-action="delete" data-tunnel-id="${escapeHtml(t.id)}">Delete</button>
+            </div>`;
+        const expiryHtml = t.expires_at
+            ? `<span class="portal-tag" data-kind="expiry">${this.formatTimeRemaining(t.expires_at)}</span>`
+            : '<span class="muted">never</span>';
+        return `<tr data-tunnel-id="${escapeHtml(t.id)}">
+            <td class="portal-name-cell">
+                <strong>${escapeHtml(t.name)}</strong>
+                <small>${escapeHtml(t.provider)} · ${escapeHtml(t.local_port)}${t.target_service ? ` → ${escapeHtml(t.target_service_name || t.target_service)}` : ''}</small>
+            </td>
+            <td class="num portal-table-port">${t.local_port}</td>
+            <td><span class="portal-provider-badge" data-provider="${escapeHtml(t.provider)}">${escapeHtml(t.provider)}</span></td>
+            <td><span class="portal-tag" data-kind="auth">${escapeHtml(t.auth_summary)}</span></td>
+            <td class="col-mid">${urlHtml}</td>
+            <td class="col-mid portal-table-health">
+                <span class="portal-status"><span class="portal-dot" data-tone="${healthTone}"></span>${escapeHtml(t.health)}</span>
+                ${t.health_latency_ms ? `<small>${t.health_latency_ms} ms</small>` : ''}
+            </td>
+            <td class="col-mid portal-table-traffic">
+                <b>${t.requests_per_min?.toFixed(1) || '0'}</b> req/min · ↑<b>${formatBytes(t.bytes_in || 0)}</b> ↓<b>${formatBytes(t.bytes_out || 0)}</b>
+            </td>
+            <td class="col-low">${expiryHtml}</td>
+            <td class="col-low">${actions}</td>
+        </tr>`;
+    }
+
+    renderPortalCards() {
+        const container = $('portal-view-cards');
+        if (!container) return;
+        const tunnels = this.state.tunnels || [];
+        if (!tunnels.length) {
+            container.innerHTML = '<div class="empty" style="padding:32px"><span class="empty-icon">🚇</span><span>No tunnels configured.</span></div>';
+            return;
+        }
+        container.innerHTML = `<div class="portal-grid">${tunnels.map((t) => this.renderPortalCard(t)).join('')}</div>`;
+        // Destroy old sparkline charts
+        Object.keys(this.charts)
+            .filter((k) => k.startsWith('portal-spark-'))
+            .forEach((k) => { this.charts[k]?.destroy(); delete this.charts[k]; });
+        // Create sparklines
+        tunnels.forEach((t) => this.renderPortalSparkline(t));
+    }
+
+    renderPortalCard(t) {
+        const statusTone = t.status === 'running' ? 'green' : t.status === 'error' ? 'red' : t.status === 'starting' || t.status === 'restarting' || t.status === 'waiting_for_service' ? 'yellow' : 'muted';
+        const healthTone = t.health === 'healthy' ? 'green' : t.health === 'unhealthy' ? 'red' : t.health === 'checking' ? 'yellow' : 'muted';
+        const urlHtml = t.public_url
+            ? `<a class="portal-url" href="${escapeHtml(t.public_url)}" target="_blank" rel="noopener"><span class="portal-url-text">${escapeHtml(t.public_url)}</span></a>`
+            : '<div class="portal-url"><span class="portal-url-text portal-url-empty">No public URL — tunnel not running</span></div>';
+        const expiryHtml = t.expires_at
+            ? `<span class="portal-tag" data-kind="expiry">${this.formatTimeRemaining(t.expires_at)}</span>`
+            : '<span class="portal-tag" data-kind="expiry">never</span>';
+        const routesHtml = t.routes?.length
+            ? `<div class="portal-routes-pills">${t.routes.map((r) => `<span class="portal-route-pill"><b>${escapeHtml(r.path_prefix)}</b> → ${r.port}${r.strip_prefix ? ' (strip)' : ''}</span>`).join('')}</div>`
+            : '';
+        return `
+            <article class="portal-card" data-tunnel-id="${escapeHtml(t.id)}" data-tone="${statusTone}">
+                <div class="portal-card-head">
+                    <div class="portal-card-title">
+                        <strong>${escapeHtml(t.name)}</strong>
+                        <small>${escapeHtml(t.provider)} · ${escapeHtml(t.local_port)}${t.target_service ? ` → ${escapeHtml(t.target_service_name || t.target_service)}` : ''}</small>
+                    </div>
+                    <div class="portal-card-badges">
+                        <span class="portal-provider-badge" data-provider="${escapeHtml(t.provider)}">${escapeHtml(t.provider)}</span>
+                        <span class="portal-tag" data-kind="auth">${escapeHtml(t.auth_summary)}</span>
+                        ${expiryHtml}
+                        <span class="portal-status"><span class="portal-dot" data-tone="${healthTone}"></span>${escapeHtml(t.health)}${t.health_latency_ms ? ` · ${t.health_latency_ms} ms` : ''}</span>
+                    </div>
+                </div>
+                <div class="portal-metrics">
+                    <div class="portal-metric"><span>Requests/min</span><b class="${t.requests_per_min > 0 ? 'tone-cyan' : ''}">${(t.requests_per_min || 0).toFixed(1)}</b></div>
+                    <div class="portal-metric"><span>Errors</span><b class="${t.errors > 0 ? 'tone-red' : ''}">${t.errors}</b></div>
+                    <div class="portal-metric"><span>In / Out</span><b class="tone-cyan">${formatBytes(t.bytes_in || 0)} / ${formatBytes(t.bytes_out || 0)}</b></div>
+                    <div class="portal-metric"><span>Latency p50</span><b class="${t.latency_p50_ms && t.latency_p50_ms > 500 ? 'tone-yellow' : ''}">${t.latency_p50_ms ? `${t.latency_p50_ms.toFixed(0)} ms` : '—'}</b></div>
+                </div>
+                <div class="portal-spark-wrap">
+                    <span class="portal-spark-label">Requests/min (last 24h)</span>
+                    <canvas id="portal-spark-${escapeHtml(t.id)}" role="img" aria-label="Sparkline" hidden></canvas>
+                    <div class="portal-spark-empty" id="portal-spark-empty-${escapeHtml(t.id)}">No traffic data</div>
+                </div>
+                ${t.last_error ? `<div class="portal-error">Last error: ${escapeHtml(t.last_error)}</div>` : ''}
+                ${routesHtml}
+                <div class="portal-card-foot">
+                    ${urlHtml}
+                    <div class="portal-actions">
+                        ${t.status !== 'running' ? `<button class="btn btn-sm btn-primary" type="button" data-portal-action="start" data-tunnel-id="${escapeHtml(t.id)}">Start</button>` : ''}
+                        ${t.status === 'running' ? `<button class="btn btn-sm" type="button" data-portal-action="stop" data-tunnel-id="${escapeHtml(t.id)}">Stop</button>` : ''}
+                        ${t.status !== 'stopped' ? `<button class="btn btn-sm" type="button" data-portal-action="restart" data-tunnel-id="${escapeHtml(t.id)}">Restart</button>` : ''}
+                        <button class="btn btn-sm" type="button" data-portal-action="edit" data-tunnel-id="${escapeHtml(t.id)}">Edit</button>
+                        ${t.public_url ? `<button class="btn btn-sm" type="button" data-portal-action="qr" data-tunnel-id="${escapeHtml(t.id)}">QR</button>` : ''}
+                        ${t.public_url ? `<button class="btn btn-sm" type="button" data-portal-action="copy" data-tunnel-id="${escapeHtml(t.id)}">Copy</button>` : ''}
+                        ${t.public_url ? `<button class="btn btn-sm" type="button" data-portal-action="open" data-tunnel-id="${escapeHtml(t.id)}">Open</button>` : ''}
+                        <button class="btn btn-sm btn-danger" type="button" data-portal-action="delete" data-tunnel-id="${escapeHtml(t.id)}">Delete</button>
+                    </div>
+                </div>
+            </article>`;
+    }
+
+    async renderPortalSparkline(t) {
+        const canvas = $(`portal-spark-${t.id}`);
+        const empty = $(`portal-spark-empty-${t.id}`);
+        if (!canvas) return;
+        try {
+            const stats = await fetch(`/api/portal/tunnels/${encodeURIComponent(t.id)}/stats?hours=24`).then((r) => r.json());
+            if (!stats.success || !stats.stats?.length) {
+                canvas.hidden = true;
+                empty.hidden = false;
+                return;
+            }
+            const points = stats.stats;
+            const labels = points.map((p) => new Date(p.sampled_at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+            const data = points.map((p) => p.requests_per_min);
+            const colors = this.chartColors();
+            this.charts[`portal-spark-${t.id}`] = new Chart(canvas, {
+                type: 'line',
+                data: { labels, datasets: [{ data, borderColor: colors.accent, backgroundColor: colors.accent_soft, fill: true, tension: 0.3, pointRadius: 0, borderWidth: 2 }] },
+                options: {
+                    animation: false,
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    plugins: { legend: { display: false }, tooltip: { enabled: false } },
+                    scales: { x: { display: false }, y: { display: false, min: 0 } },
+                    elements: { line: { spanGaps: true } },
+                },
+            });
+            canvas.hidden = false;
+            empty.hidden = true;
+        } catch {
+            canvas.hidden = true;
+            empty.hidden = false;
+        }
+    }
+
+    renderPortalMap() {
+        const container = $('portal-view-map');
+        if (!container) return;
+        const tunnels = this.state.tunnels || [];
+        if (!tunnels.length) {
+            container.innerHTML = '<div class="empty" style="padding:32px"><span class="empty-icon">🗺</span><span>No tunnels to map.</span></div>';
+            return;
+        }
+        // Group by target_service (or port if no target_service)
+        const groups = new Map();
+        tunnels.forEach((t) => {
+            const key = t.target_service || `port-${t.local_port}`;
+            if (!groups.has(key)) groups.set(key, []);
+            groups.get(key).push(t);
+        });
+        const services = Array.from(groups.entries()).map(([service, ts]) => ({
+            service,
+            name: service.startsWith('port-') ? `Port ${service.slice(5)}` : this.state.apps?.find((a) => a.id === service)?.name || service,
+            port: service.startsWith('port-') ? parseInt(service.slice(5), 10) : (this.state.apps?.find((a) => a.id === service)?.port || ts[0]?.local_port),
+            tunnels: ts,
+        }));
+        container.innerHTML = `
+            <div class="portal-map-wrap">
+                <div class="portal-map-legend">
+                    <span>Services</span>
+                    <span><i></i> Healthy</span>
+                    <span><i class="warn"></i> Warning</span>
+                    <span><i class="off"></i> Down</span>
+                </div>
+                <div class="portal-map-head-row">
+                    <span>Service</span><span></span><span>Tunnels</span><span></span><span>Internet</span>
+                </div>
+                <div class="portal-map-rows">
+                    ${services.map((s) => `
+                        <div class="portal-map-row" data-service="${escapeHtml(s.service)}">
+                            <div class="pm-service">
+                                <strong>${escapeHtml(s.name)}</strong>
+                                <small>:${s.port}</small>
+                                ${s.tunnels.length > 1 ? `<div class="portal-routes-pills">${s.tunnels.map((t) => `<span class="portal-route-pill">${escapeHtml(t.name)}</span>`).join('')}</div>` : ''}
+                            </div>
+                            <div class="pm-wire" data-state="${s.tunnels.some((t) => t.health === 'healthy') ? 'live' : s.tunnels.some((t) => t.health === 'checking') ? 'warn' : 'down'}"></div>
+                            <div class="pm-tunnel-group">
+                                ${s.tunnels.map((t) => `
+                                    <div class="pm-tunnel" data-tunnel-id="${escapeHtml(t.id)}" data-tone="${t.status === 'running' ? 'green' : t.status === 'error' ? 'red' : t.status === 'starting' || t.status === 'restarting' || t.status === 'waiting_for_service' ? 'yellow' : 'muted'}">
+                                        <div class="pm-tunnel-top">
+                                            <strong>${escapeHtml(t.name)}</strong>
+                                            <span class="portal-provider-badge" data-provider="${escapeHtml(t.provider)}">${escapeHtml(t.provider)}</span>
+                                        </div>
+                                        <div class="pm-tunnel-meta">
+                                            <span class="portal-tag" data-kind="auth">${escapeHtml(t.auth_summary)}</span>
+                                            ${t.expires_at ? `<span class="portal-tag" data-kind="expiry">${this.formatTimeRemaining(t.expires_at)}</span>` : ''}
+                                            ${t.health === 'healthy' ? '<span class="portal-tag" data-kind="auth">healthy</span>' : t.health === 'unhealthy' ? '<span class="portal-tag" data-kind="danger">down</span>' : t.health === 'checking' ? '<span class="portal-tag" data-kind="warn">checking…</span>' : ''}
+                                        </div>
+                                        <div class="pm-tunnel-sub">${t.public_url || 'No public URL'}</div>
+                                    </div>
+                                `).join('')}
+                            </div>
+                            <div class="pm-wire" data-state="${s.tunnels.some((t) => t.health === 'healthy') ? 'live' : s.tunnels.some((t) => t.health === 'checking') ? 'warn' : 'down'}"></div>
+                            <div class="pm-internet">
+                                <span class="pm-cloud">☁</span>
+                                <strong>Internet</strong>
+                                <small>${s.tunnels.filter((t) => t.public_url).length}/${s.tunnels.length} exposed</small>
+                            </div>
+                        </div>
+                    `).join('')}
+                </div>
+            </div>`;
+    }
+
+    formatTimeRemaining(expiresAt) {
+        const now = Date.now() / 1000;
+        const remaining = expiresAt - now;
+        if (remaining <= 0) return 'expired';
+        if (remaining < 60) return `${Math.round(remaining)}s`;
+        if (remaining < 3600) return `${Math.round(remaining / 60)}m`;
+        if (remaining < 86400) return `${Math.round(remaining / 3600)}h ${Math.round((remaining % 3600) / 60)}m`;
+        return `${Math.round(remaining / 86400)}d ${Math.round((remaining % 86400) / 3600)}h`;
     }
 
     /* ---------------- Sensors ---------------- */
@@ -2039,7 +2995,7 @@ class Dashboard {
         if (!modal) return;
         modal.hidden = false;
         this.modalOpen = id;
-        const focusable = modal.querySelector('input, select, button, [tabindex]');
+        const focusable = modal.querySelector('input, select, textarea, button, [tabindex]');
         requestAnimationFrame(() => focusable?.focus());
     }
 
@@ -2049,6 +3005,11 @@ class Dashboard {
         modal.hidden = true;
         if (this.modalOpen === id) this.modalOpen = null;
         if (id === 'palette-modal') this.paletteItems = [];
+        if (id === 'term-paste-modal') {
+            const input = $('term-paste-input');
+            if (input) input.value = '';
+            this.termPasteSessionId = null;
+        }
         $('palette-input')?.blur();
     }
 
@@ -2106,6 +3067,13 @@ class Dashboard {
             { id: 'refresh', label: 'Refresh current tab data', icon: '↻', hint: 'R', run: () => this.refreshTab() },
             { id: 'alerts', label: 'Show alert history', icon: '🔔', hint: '', run: () => this.showModal('alerts-modal') },
             { id: 'logs', label: 'Open system logs', icon: '📜', hint: '9', run: () => this.switchTab('logs') },
+            { id: 'term-new', label: 'New terminal', icon: '>_', hint: 'Terminal', run: () => { this.switchTab('terminal'); this.createTerminal(); } },
+            { id: 'term-close-all', label: 'Close all terminals', icon: '×', hint: '', run: () => this.closeAllTerminals() },
+            { id: 'portal-new', label: 'New tunnel', icon: '➕', hint: 'Portal', run: () => { this.switchTab('portal'); this.openPortalModal(); } },
+            { id: 'portal-refresh', label: 'Refresh tunnels', icon: '↻', hint: '', run: () => { this.switchTab('portal'); this.refreshPortal(); } },
+            { id: 'portal-view-table', label: 'Portal: Table view', icon: '📋', hint: '', run: () => { this.portalView = 'table'; localStorage.setItem('ld.portal.view', 'table'); this.renderPortal(); } },
+            { id: 'portal-view-cards', label: 'Portal: Cards view', icon: '🃏', hint: '', run: () => { this.portalView = 'cards'; localStorage.setItem('ld.portal.view', 'cards'); this.renderPortal(); } },
+            { id: 'portal-view-map', label: 'Portal: Map view', icon: '🗺', hint: '', run: () => { this.portalView = 'map'; localStorage.setItem('ld.portal.view', 'map'); this.renderPortal(); } },
             { id: 'lock', label: 'Lock session', icon: '🔒', hint: '', run: () => this.sendControl('lock') },
             { id: 'sleep', label: 'Suspend laptop', icon: '💤', hint: '', run: () => this.sendControl('sleep') },
             { id: 'help', label: 'Keyboard shortcuts', icon: '?', hint: '?', run: () => this.showModal('help-modal') },
@@ -2177,7 +3145,15 @@ class Dashboard {
                 return;
             }
             if (event.key === 'Escape') {
-                if (this.closeTopModal()) event.preventDefault();
+                if (this.closeTopModal()) {
+                    event.preventDefault();
+                    return;
+                }
+                const inTerminal = event.target instanceof Element && event.target.closest('.xterm');
+                if (this.termFullscreen && !inTerminal) {
+                    event.preventDefault();
+                    this.exitTermFullscreen();
+                }
                 return;
             }
             const target = event.target;
@@ -2189,6 +3165,11 @@ class Dashboard {
             if (event.key === '?') {
                 event.preventDefault();
                 this.showModal('help-modal');
+                return;
+            }
+            if (event.key === '~' || event.key === '`') {
+                event.preventDefault();
+                this.switchTab('terminal');
                 return;
             }
             if (/^[0-9]$/.test(event.key)) {
@@ -2206,6 +3187,7 @@ class Dashboard {
             else if (key === 's') this.showModal('settings-modal');
             else if (key === 'r') this.refreshTab();
             else if (key === 'e') this.exportChart('cpu');
+            else if (key === 'p') this.switchTab('portal');
         });
     }
 
@@ -2226,6 +3208,18 @@ class Dashboard {
             };
             if (this.activeTab === 'logs') {
                 this.loadLogs();
+                return;
+            }
+            if (this.activeTab === 'terminal') {
+                const session = this.getActiveTerminal();
+                if (session) {
+                    this.fitTerminal(session);
+                    if (!session.ws) this.connectTerminal(session);
+                }
+                return;
+            }
+            if (this.activeTab === 'portal') {
+                await this.refreshPortal();
                 return;
             }
             const endpoint = endpoints[this.activeTab];
@@ -2312,6 +3306,1619 @@ class Dashboard {
             this.toast(`Control request failed: ${error.message}`, 'error');
             return { success: false };
         }
+    }
+
+    /* ---------------- Terminal ---------------- */
+
+    loadTermConfig() {
+        const defaults = { fontSize: 0, bgUrl: '', bgOpacity: 70, bgBlur: 30, bgDim: 45 };
+        try {
+            const parsed = JSON.parse(localStorage.getItem('ld.term.v1') || '{}');
+            const num = (value, fallback, min, max) => {
+                const n = Number(value);
+                return Number.isFinite(n) ? clamp(Math.round(n), min, max) : fallback;
+            };
+            return {
+                fontSize: num(parsed.fontSize, 0, 0, 24) || 0,
+                bgUrl: typeof parsed.bgUrl === 'string' ? parsed.bgUrl : '',
+                bgOpacity: num(parsed.bgOpacity, 70, 0, 100),
+                bgBlur: num(parsed.bgBlur, 30, 0, 100),
+                bgDim: num(parsed.bgDim, 45, 0, 100),
+            };
+        } catch {
+            return defaults;
+        }
+    }
+
+    saveTermConfig() {
+        const stored = { ...this.termConfig, fontSize: this.termConfig.fontSize || 0 };
+        try {
+            localStorage.setItem('ld.term.v1', JSON.stringify(stored));
+            return true;
+        } catch {
+            // A large uploaded wallpaper can exceed localStorage quota; keep
+            // the look for this session and still persist the other settings.
+            try {
+                localStorage.setItem('ld.term.v1', JSON.stringify({ ...stored, bgUrl: '' }));
+            } catch {
+                /* storage disabled */
+            }
+            if (!this.termSettingsWarned) {
+                this.termSettingsWarned = true;
+                this.toast('Background image is too large to remember after reload. Try a smaller image or a URL.', 'error');
+            }
+            return false;
+        }
+    }
+
+    scheduleTermConfigSave() {
+        clearTimeout(this.termSaveTimer);
+        this.termSaveTimer = setTimeout(() => this.saveTermConfig(), 250);
+    }
+
+    isTermBgUrl(value) {
+        const url = String(value || '').trim();
+        if (!url) return false;
+        if (/^data:image\//i.test(url)) return true;
+        if (/^https?:\/\//i.test(url)) return true;
+        if (url.startsWith('/') && !url.startsWith('//')) return true;
+        return false;
+    }
+
+    setupTerminal() {
+        $('term-new').addEventListener('click', () => this.createTerminal());
+        $('term-start').addEventListener('click', () => this.createTerminal());
+
+        const tabs = $('terminal-tabs');
+        tabs.addEventListener('click', (event) => {
+            const close = event.target.closest('.term-tab-close');
+            if (close) {
+                this.closeTerminal(close.closest('.term-tab')?.dataset.id);
+                return;
+            }
+            const main = event.target.closest('.term-tab-main');
+            if (main) {
+                this.activateTerminal(main.closest('.term-tab')?.dataset.id);
+                return;
+            }
+            if (event.target.closest('.term-tab-add')) this.createTerminal();
+        });
+
+        $('term-clear').addEventListener('click', () => {
+            const session = this.getActiveTerminal();
+            if (!session) return;
+            session.term.clear();
+            this.focusTerminal(session);
+        });
+        $('term-copy').addEventListener('click', () => this.copyTerminalSelection());
+        $('term-paste').addEventListener('click', () => this.pasteTerminal());
+        $('term-paste-insert')?.addEventListener('click', () => this.insertTerminalPaste());
+        $('term-paste-try')?.addEventListener('click', () => this.tryTerminalPasteExec());
+        $('term-paste-input')?.addEventListener('keydown', (event) => {
+            if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+                event.preventDefault();
+                this.insertTerminalPaste();
+            }
+        });
+        $('term-reconnect').addEventListener('click', () => {
+            const session = this.getActiveTerminal();
+            if (!session) return;
+            this.clearTermMods(session);
+            this.restartTerminal(session);
+        });
+        $('term-close').addEventListener('click', () => {
+            const session = this.getActiveTerminal();
+            if (session) this.closeTerminal(session.id);
+        });
+        $('term-close-all').addEventListener('click', () => this.closeAllTerminals());
+        $('term-font-down').addEventListener('click', () => this.setTermFontSize(-1));
+        $('term-font-up').addEventListener('click', () => this.setTermFontSize(1));
+        $('term-sel-copy')?.addEventListener('click', () => this.copyTerminalSelection());
+        $('term-sel-clear')?.addEventListener('click', () => {
+            const session = this.getActiveTerminal();
+            if (!session) return;
+            session.term.clearSelection();
+            this.updateTermSelectionBar();
+        });
+        this.setupTerminalTouchSelection();
+
+        const keys = $('terminal-keys');
+        // Keep focus (and the phone's soft keyboard) on the terminal while
+        // tapping the special-key row.
+        keys.addEventListener('mousedown', (event) => {
+            if (event.target.closest('button')) event.preventDefault();
+        });
+        keys.addEventListener('click', (event) => {
+            const button = event.target.closest('button');
+            if (!button) return;
+            const session = this.getActiveTerminal();
+            if (!session) return;
+            if (button.dataset.mod) {
+                session.mods[button.dataset.mod] = !session.mods[button.dataset.mod];
+                this.updateTermModKeys(session);
+                this.focusTerminal(session);
+                return;
+            }
+            const sequence = TERM_KEYS[button.dataset.key];
+            if (sequence) {
+                this.clearTermMods(session);
+                this.sendTermInput(session, sequence, true);
+            }
+            this.focusTerminal(session);
+        });
+
+        const bgToggle = $('term-bg-toggle');
+        bgToggle.addEventListener('click', () => {
+            const panel = $('terminal-bg-panel');
+            const open = panel.hidden;
+            panel.hidden = !open;
+            bgToggle.setAttribute('aria-expanded', String(open));
+            if (open) this.scheduleTermFit();
+        });
+        $('term-bg-file').addEventListener('change', (event) => this.handleTermBgFile(event));
+        const applyUrl = () => {
+            const input = $('term-bg-url');
+            const url = input.value.trim();
+            if (!url) {
+                this.toast('Paste an image URL first', 'info');
+                return;
+            }
+            if (!this.isTermBgUrl(url)) {
+                this.toast('Use an http(s) image URL', 'error');
+                return;
+            }
+            this.setTermBackground(url);
+            input.value = '';
+        };
+        $('term-bg-apply-url').addEventListener('click', applyUrl);
+        $('term-bg-url').addEventListener('keydown', (event) => {
+            if (event.key === 'Enter') {
+                event.preventDefault();
+                applyUrl();
+            }
+        });
+        $('term-bg-clear').addEventListener('click', () => {
+            this.setTermBackground('');
+            $('term-bg-url').value = '';
+            $('term-bg-file').value = '';
+        });
+        const bindSlider = (id, key) => {
+            const input = $(id);
+            input.value = this.termConfig[key];
+            input.addEventListener('input', () => {
+                this.termConfig[key] = clamp(Number(input.value) || 0, 0, 100);
+                this.applyTermBackground();
+                this.scheduleTermConfigSave();
+            });
+        };
+        bindSlider('term-bg-opacity', 'bgOpacity');
+        bindSlider('term-bg-blur', 'bgBlur');
+        bindSlider('term-bg-dim', 'bgDim');
+
+        $('term-fullscreen').addEventListener('click', () => this.toggleTermFullscreen());
+        document.addEventListener('fullscreenchange', () => {
+            if (!document.fullscreenElement && this.termNativeFs) {
+                this.termNativeFs = false;
+                if (this.termFullscreen) this.exitTermFullscreen(true);
+            }
+        });
+
+        this.termResizeObserver = new ResizeObserver(() => this.scheduleTermFit());
+        this.termResizeObserver.observe($('terminal-screen'));
+        const onViewport = () => {
+            this.updateTermViewport();
+            this.scheduleTermFit();
+        };
+        window.addEventListener('resize', onViewport, { passive: true });
+        window.addEventListener('orientationchange', () => setTimeout(onViewport, 250));
+        window.visualViewport?.addEventListener('resize', onViewport);
+        window.visualViewport?.addEventListener('scroll', onViewport);
+
+        window.addEventListener('pagehide', () => {
+            this.termUnloading = true;
+            this.saveTermSessionMeta();
+        });
+        window.addEventListener('pageshow', () => {
+            this.termUnloading = false;
+            this.terminals.forEach((session) => {
+                if (session.serverId && !session.ws && !session.reconnectTimer && !session.hasExited) {
+                    this.scheduleTerminalReconnect(session);
+                }
+            });
+        });
+        document.addEventListener('visibilitychange', () => {
+            if (document.hidden) return;
+            this.terminals.forEach((session) => {
+                if (session.serverId && !session.ws && !session.reconnectTimer && session.status === 'connecting') {
+                    this.scheduleTerminalReconnect(session);
+                }
+            });
+        });
+
+        this.applyTermBackground();
+        this.applyTerminalTheme();
+        this.renderTerminalTabs();
+        this.updateTerminalControls();
+        this.updateTermFullscreenUi();
+        this.updateTermSelectionBar();
+        this.setTermStatus('idle');
+        this.restoreTerminalSessions();
+    }
+
+    /* ---- Terminal background & fullscreen ---- */
+
+    applyTermBackground() {
+        const bg = $('term-bg-image');
+        const dim = $('term-bg-overlay');
+        const screen = $('terminal-screen');
+        if (!bg || !dim || !screen) return;
+        const cfg = this.termConfig;
+        const url = cfg.bgUrl && this.isTermBgUrl(cfg.bgUrl) ? cfg.bgUrl : '';
+        screen.classList.toggle('has-bg', Boolean(url));
+        bg.style.backgroundImage = url ? `url("${url.replaceAll('"', '%22')}")` : '';
+        bg.style.opacity = String(cfg.bgOpacity / 100);
+        bg.style.filter = cfg.bgBlur > 0 ? `blur(${(cfg.bgBlur * 0.24).toFixed(1)}px)` : 'none';
+        const light = this.resolvedTheme() === 'light';
+        const alpha = (cfg.bgDim / 100).toFixed(2);
+        dim.style.background = light
+            ? `rgba(244, 246, 249, ${alpha})`
+            : `rgba(2, 6, 12, ${alpha})`;
+        const opacityOut = $('term-bg-opacity-out');
+        const blurOut = $('term-bg-blur-out');
+        const dimOut = $('term-bg-dim-out');
+        if (opacityOut) opacityOut.textContent = `${cfg.bgOpacity}%`;
+        if (blurOut) blurOut.textContent = `${cfg.bgBlur}%`;
+        if (dimOut) dimOut.textContent = `${cfg.bgDim}%`;
+        const status = $('term-bg-status');
+        if (status) {
+            if (!url) {
+                status.textContent = 'No background image. Upload a photo or paste an image URL, then tune opacity, blur and dim in %.';
+            } else if (url.startsWith('data:')) {
+                const kb = Math.round((url.length * 0.75) / 1024);
+                status.textContent = `Uploaded image · ${kb} KB stored locally in this browser`;
+            } else {
+                status.textContent = `Background image: ${url.length > 80 ? `${url.slice(0, 77)}…` : url}`;
+            }
+        }
+        const urlInput = $('term-bg-url');
+        if (urlInput && document.activeElement !== urlInput) {
+            urlInput.value = url && /^https?:\/\//i.test(url) ? url : '';
+        }
+    }
+
+    setTermBackground(url) {
+        this.termConfig.bgUrl = url || '';
+        this.applyTermBackground();
+        this.saveTermConfig();
+    }
+
+    handleTermBgFile(event) {
+        const input = event.target;
+        const file = input.files?.[0];
+        if (!file) return;
+        input.value = '';
+        if (!file.type.startsWith('image/')) {
+            this.toast('Choose an image file', 'error');
+            return;
+        }
+        if (file.size > 15 * 1024 * 1024) {
+            this.toast('Image is larger than 15 MB', 'error');
+            return;
+        }
+        const reader = new FileReader();
+        reader.onerror = () => this.toast('Could not read that image', 'error');
+        reader.onload = () => {
+            const img = new Image();
+            img.onerror = () => this.toast('Could not decode that image', 'error');
+            img.onload = () => {
+                const maxDim = 1600;
+                const scale = Math.min(1, maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+                const width = Math.max(1, Math.round((img.naturalWidth || 1) * scale));
+                const height = Math.max(1, Math.round((img.naturalHeight || 1) * scale));
+                const canvas = document.createElement('canvas');
+                canvas.width = width;
+                canvas.height = height;
+                const ctx = canvas.getContext('2d');
+                if (!ctx) {
+                    this.setTermBackground(String(reader.result || ''));
+                    return;
+                }
+                ctx.drawImage(img, 0, 0, width, height);
+                let dataUrl = '';
+                try {
+                    dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+                    if (dataUrl.length > 3_500_000) dataUrl = canvas.toDataURL('image/jpeg', 0.65);
+                } catch {
+                    dataUrl = String(reader.result || '');
+                }
+                this.setTermBackground(dataUrl);
+            };
+            img.src = String(reader.result || '');
+        };
+        reader.readAsDataURL(file);
+    }
+
+    toggleTermFullscreen() {
+        if (this.termFullscreen) this.exitTermFullscreen();
+        else this.enterTermFullscreen();
+    }
+
+    async enterTermFullscreen() {
+        this.termFullscreen = true;
+        document.body.classList.add('term-fullscreen');
+        this.updateTermFullscreenUi();
+        this.updateTermViewport();
+        const panel = $('tab-terminal');
+        if (document.fullscreenEnabled && panel?.requestFullscreen && window.matchMedia('(pointer: fine)').matches) {
+            try {
+                await panel.requestFullscreen({ navigationUI: 'hide' });
+                if (!this.termFullscreen) {
+                    document.exitFullscreen?.().catch(() => {});
+                    return;
+                }
+                this.termNativeFs = true;
+            } catch {
+                this.termNativeFs = false;
+            }
+        }
+        this.updateTermViewport();
+        this.scheduleTermFit();
+        const session = this.getActiveTerminal();
+        if (session) setTimeout(() => this.focusTerminal(session), 50);
+    }
+
+    exitTermFullscreen(fromNative = false) {
+        const was = this.termFullscreen;
+        this.termFullscreen = false;
+        document.body.classList.remove('term-fullscreen');
+        document.documentElement.style.removeProperty('--term-vv-height');
+        document.documentElement.style.removeProperty('--term-vv-top');
+        this.updateTermFullscreenUi();
+        const native = this.termNativeFs;
+        this.termNativeFs = false;
+        if (native && !fromNative && document.fullscreenElement) {
+            document.exitFullscreen?.().catch(() => {});
+        }
+        if (was) this.scheduleTermFit();
+    }
+
+    updateTermFullscreenUi() {
+        const button = $('term-fullscreen');
+        if (!button) return;
+        button.setAttribute('aria-pressed', String(this.termFullscreen));
+        button.textContent = this.termFullscreen ? '⛶ Exit' : '⛶ Full';
+        button.title = this.termFullscreen ? 'Exit fullscreen terminal' : 'Fullscreen terminal';
+    }
+
+    updateTermViewport() {
+        const root = document.documentElement;
+        if (!this.termFullscreen) {
+            root.style.removeProperty('--term-vv-height');
+            root.style.removeProperty('--term-vv-top');
+            return;
+        }
+        const vv = window.visualViewport;
+        const height = vv ? vv.height : window.innerHeight;
+        if (height > 100) root.style.setProperty('--term-vv-height', `${Math.round(height)}px`);
+        root.style.setProperty('--term-vv-top', `${Math.round(vv?.offsetTop || 0)}px`);
+    }
+
+    /* ---- Terminal sessions ---- */
+
+    loadTermSessionMeta() {
+        try {
+            const parsed = JSON.parse(localStorage.getItem('ld.term.sessions.v1') || '{}');
+            const sessions = Array.isArray(parsed.sessions)
+                ? parsed.sessions
+                    .filter((entry) => entry
+                        && typeof entry.id === 'string'
+                        && /^[A-Za-z0-9-]{1,64}$/.test(entry.id))
+                    .map((entry) => ({
+                        id: entry.id,
+                        number: Number.isFinite(Number(entry.number))
+                            ? Math.max(1, Math.floor(Number(entry.number)))
+                            : 1,
+                        title: typeof entry.title === 'string' ? entry.title.slice(0, 80) : '',
+                    }))
+                : [];
+            return {
+                sessions,
+                activeId: typeof parsed.activeId === 'string' ? parsed.activeId : null,
+            };
+        } catch {
+            return { sessions: [], activeId: null };
+        }
+    }
+
+    saveTermSessionMeta() {
+        const sessions = this.terminals
+            .filter((session) => this.terminals.includes(session) && session.serverId)
+            .map((session) => ({
+                id: session.serverId,
+                number: session.number,
+                title: session.title || '',
+            }));
+        const active = this.getActiveTerminal();
+        try {
+            localStorage.setItem('ld.term.sessions.v1', JSON.stringify({
+                sessions,
+                activeId: active?.serverId || null,
+            }));
+        } catch {
+            /* storage disabled */
+        }
+    }
+
+    scheduleTermSessionSave() {
+        clearTimeout(this.termSessionSaveTimer);
+        this.termSessionSaveTimer = setTimeout(() => this.saveTermSessionMeta(), 150);
+    }
+
+    getActiveTerminal() {
+        return this.terminals.find((session) => session.id === this.activeTermId) || null;
+    }
+
+    terminalAssetsReady() {
+        return typeof window.Terminal === 'function'
+            && typeof window.FitAddon === 'object'
+            && typeof window.FitAddon.FitAddon === 'function';
+    }
+
+    nextTermNumber() {
+        let max = this.termCounter;
+        this.terminals.forEach((session) => {
+            if (Number.isFinite(session.number) && session.number > max) max = session.number;
+        });
+        this.termCounter = max + 1;
+        return this.termCounter;
+    }
+
+    addTerminalSession({ id, serverId = null, number = null, title = '' }) {
+        const num = number || this.nextTermNumber();
+        const wrap = document.createElement('div');
+        wrap.className = 'terminal-session';
+        wrap.dataset.id = id;
+        $('terminal-sessions').appendChild(wrap);
+
+        const term = new window.Terminal({
+            cursorBlink: true,
+            cursorStyle: 'block',
+            fontFamily: getComputedStyle(document.documentElement).getPropertyValue('--font-mono').trim() || 'ui-monospace, monospace',
+            fontSize: this.termFontSize,
+            lineHeight: 1.2,
+            scrollback: 5000,
+            allowTransparency: true,
+            macOptionIsMeta: true,
+            theme: this.terminalTheme(),
+        });
+        const fit = new window.FitAddon.FitAddon();
+        term.loadAddon(fit);
+        if (window.WebLinksAddon?.WebLinksAddon) {
+            term.loadAddon(new window.WebLinksAddon.WebLinksAddon());
+        }
+        term.open(wrap);
+
+        const session = {
+            id,
+            serverId,
+            number: num,
+            title: title || '',
+            // Keep a restored saved title until the user interacts; replaying
+            // the shell buffer emits OSC title changes that would clobber it.
+            pinnedTitle: Boolean(title),
+            term,
+            fit,
+            ws: null,
+            status: 'idle',
+            detail: '',
+            el: wrap,
+            tabEl: null,
+            titleEl: null,
+            dotEl: null,
+            sentSize: '',
+            mods: { ctrl: false, alt: false },
+            opened: false,
+            attached: false,
+            offset: 0,
+            reconnectAttempt: 0,
+            reconnectTimer: null,
+            hasExited: false,
+            verifying: false,
+            focusOnAttach: true,
+        };
+        this.terminals.push(session);
+        term.onData((data) => this.sendTermInput(session, data));
+        term.onResize(({ cols, rows }) => this.sendTermResize(session, cols, rows));
+        term.onTitleChange((value) => this.updateTerminalTitle(session, value));
+        term.onSelectionChange(() => {
+            if (this.activeTermId === session.id) this.updateTermSelectionBar();
+        });
+        return session;
+    }
+
+    createTerminal() {
+        if (!this.terminalAssetsReady()) {
+            this.toast('Terminal assets failed to load. Reload the page.', 'error');
+            this.setTermStatus('error', 'assets missing');
+            return null;
+        }
+        if (this.terminals.length >= MAX_TERMINALS) {
+            this.toast(`Maximum of ${MAX_TERMINALS} terminals open. Close one first.`, 'error');
+            return null;
+        }
+        if ($('tab-terminal')?.hidden) this.switchTab('terminal');
+        this.termPendingSeq += 1;
+        const id = `term-pending-${this.termPendingSeq}`;
+        const session = this.addTerminalSession({ id });
+        this.renderTerminalTabs();
+        this.activateTerminal(id);
+        // Connect once the active panel has been laid out so the PTY gets a real size.
+        requestAnimationFrame(() => {
+            if (!this.terminals.includes(session)) return;
+            if (this.activeTermId === session.id) this.fitTerminal(session);
+            this.connectTerminal(session, { create: true });
+        });
+        return session;
+    }
+
+    async restoreTerminalSessions() {
+        if (this.termRestorePromise) return this.termRestorePromise;
+        this.termRestorePromise = (async () => {
+            if (!this.terminalAssetsReady()) return;
+            let payload;
+            try {
+                const response = await fetch('/api/terminal/sessions', { cache: 'no-store' });
+                if (!response.ok) return;
+                payload = await response.json();
+            } catch {
+                return;
+            }
+            if (this.terminals.some((session) => !session.serverId && !session.hasExited && session.status === 'connecting')) {
+                setTimeout(() => {
+                    this.termRestorePromise = null;
+                    this.restoreTerminalSessions();
+                }, 300);
+                return;
+            }
+            const live = Array.isArray(payload?.sessions)
+                ? payload.sessions.filter((entry) => entry
+                    && typeof entry.id === 'string'
+                    && /^[A-Za-z0-9-]{1,64}$/.test(entry.id)
+                    && this.terminals.length < MAX_TERMINALS)
+                : [];
+            const meta = this.loadTermSessionMeta();
+            const metaById = new Map(meta.sessions.map((entry) => [entry.id, entry]));
+            const known = new Set(this.terminals.map((session) => session.serverId || session.id));
+            const restored = [];
+            live.forEach((info) => {
+                if (known.has(info.id) || restored.some((session) => session.id === info.id)) return;
+                if (this.terminals.length >= MAX_TERMINALS) return;
+                const saved = metaById.get(info.id);
+                const session = this.addTerminalSession({
+                    id: info.id,
+                    serverId: info.id,
+                    number: saved?.number || null,
+                    title: saved?.title || '',
+                });
+                restored.push(session);
+            });
+            if (restored.length) {
+                this.renderTerminalTabs();
+                let targetId = this.activeTermId;
+                if (!targetId || !this.terminals.some((session) => session.id === targetId)) {
+                    if (meta.activeId && this.terminals.some((session) => session.id === meta.activeId)) {
+                        targetId = meta.activeId;
+                    } else {
+                        targetId = restored[0].id;
+                    }
+                }
+                this.activateTerminal(targetId, { focus: false });
+                restored.forEach((session) => {
+                    if (!this.terminals.includes(session)) return;
+                    if (this.activeTermId === session.id) this.fitTerminal(session);
+                    this.connectTerminal(session, {
+                        attachId: session.serverId,
+                        after: null,
+                        restore: true,
+                        focus: false,
+                    });
+                });
+                this.updateTerminalControls();
+            }
+            this.saveTermSessionMeta();
+            this.syncTerminalStatus();
+        })();
+        return this.termRestorePromise;
+    }
+
+    rebindTerminalSessionId(session, newId) {
+        const oldId = session.id;
+        session.serverId = newId;
+        if (oldId === newId) return;
+        session.id = newId;
+        session.el.dataset.id = newId;
+        if (session.tabEl) session.tabEl.dataset.id = newId;
+        if (this.activeTermId === oldId) this.activeTermId = newId;
+        if (this.termTouch?.sessionId === oldId) this.termTouch.sessionId = newId;
+    }
+
+    activateTerminal(id, options = {}) {
+        const session = this.terminals.find((entry) => entry.id === id);
+        if (!session) return;
+        const focus = options.focus !== false;
+        if (this.activeTermId && this.activeTermId !== id) {
+            const previous = this.terminals.find((entry) => entry.id === this.activeTermId);
+            if (previous) this.clearTermMods(previous);
+            if (this.termTouch) this.cancelTerminalTouch();
+        }
+        this.activeTermId = id;
+        this.terminals.forEach((entry) => {
+            entry.el.classList.toggle('active', entry.id === id);
+            entry.tabEl?.classList.toggle('active', entry.id === id);
+            entry.tabEl?.querySelector('.term-tab-main')?.setAttribute('aria-selected', String(entry.id === id));
+        });
+        this.updateTerminalControls();
+        this.updateTermSelectionBar();
+        this.syncTerminalStatus();
+        this.updateTermModKeys(session);
+        this.saveTermSessionMeta();
+        requestAnimationFrame(() => {
+            if (this.activeTermId !== id) return;
+            this.fitTerminal(session);
+            if (focus && this.activeTab === 'terminal') this.focusTerminal(session);
+        });
+    }
+
+    destroyTerminalSession(session) {
+        if (!session) return;
+        if (session.reconnectTimer) {
+            clearTimeout(session.reconnectTimer);
+            session.reconnectTimer = null;
+        }
+        this.closeTerminalSocket(session);
+        try {
+            session.term.dispose();
+        } catch {
+            /* already disposed */
+        }
+        session.el.remove();
+    }
+
+    closeTerminal(id) {
+        if (!id) return;
+        const index = this.terminals.findIndex((session) => session.id === id);
+        if (index === -1) return;
+        const [session] = this.terminals.splice(index, 1);
+        if (this.termTouch?.sessionId === id) this.cancelTerminalTouch();
+        const serverId = session.serverId;
+        if (serverId) this.closeTerminalServer(serverId);
+        this.destroyTerminalSession(session);
+        if (this.activeTermId === id) {
+            const next = this.terminals[index] || this.terminals[index - 1] || null;
+            this.activeTermId = next?.id || null;
+        }
+        this.renderTerminalTabs();
+        this.terminals.forEach((session) => session.el.classList.toggle('active', session.id === this.activeTermId));
+        this.updateTerminalControls();
+        this.updateTermSelectionBar();
+        this.syncTerminalStatus();
+        this.saveTermSessionMeta();
+        const active = this.getActiveTerminal();
+        if (active) {
+            this.updateTermModKeys(active);
+            requestAnimationFrame(() => {
+                if (this.getActiveTerminal() !== active) return;
+                this.fitTerminal(active);
+                if (this.activeTab === 'terminal') this.focusTerminal(active);
+            });
+        } else if (this.termFullscreen) {
+            this.exitTermFullscreen();
+        }
+    }
+
+    closeAllTerminals() {
+        const sessions = this.terminals.slice();
+        const count = sessions.length;
+        if (!count) return;
+        if (this.termTouch) this.cancelTerminalTouch();
+        sessions.forEach((session) => {
+            if (session.serverId) this.closeTerminalServer(session.serverId);
+            this.destroyTerminalSession(session);
+        });
+        this.terminals = [];
+        this.activeTermId = null;
+        this.renderTerminalTabs();
+        this.updateTerminalControls();
+        this.updateTermSelectionBar();
+        this.syncTerminalStatus();
+        this.saveTermSessionMeta();
+        this.setTermStatus('idle');
+        if (this.termFullscreen) this.exitTermFullscreen();
+        this.toast(`Closed ${count} terminal${count === 1 ? '' : 's'}`, 'info');
+    }
+
+    async closeTerminalServer(id) {
+        if (!id) return;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 2000);
+        try {
+            await fetch('/api/terminal/close', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'fetch' },
+                body: JSON.stringify({ id }),
+                signal: controller.signal,
+            });
+        } catch {
+            /* server unreachable — nothing else to close */
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+
+    async restartTerminal(session) {
+        if (!session || !this.terminals.includes(session)) return;
+        if (session.reconnectTimer) {
+            clearTimeout(session.reconnectTimer);
+            session.reconnectTimer = null;
+        }
+        if (this.termTouch?.sessionId === session.id) this.cancelTerminalTouch();
+        const oldServerId = session.serverId;
+        this.closeTerminalSocket(session);
+        session.hasExited = false;
+        session.attached = false;
+        session.serverId = null;
+        session.reconnectAttempt = 0;
+        session.offset = 0;
+        try {
+            session.term.reset();
+            session.term.clear();
+        } catch {
+            /* disposed */
+        }
+        this.updateTermSelectionBar();
+        if (oldServerId) await this.closeTerminalServer(oldServerId);
+        if (!this.terminals.includes(session)) return;
+        this.saveTermSessionMeta();
+        if ($('tab-terminal')?.hidden) this.switchTab('terminal');
+        this.setSessionStatus(session, 'connecting');
+        this.connectTerminal(session, { create: true });
+    }
+
+    renderTerminalTabs() {
+        const container = $('terminal-tabs');
+        if (!container) return;
+        container.innerHTML = '';
+        if (!this.terminals.length) {
+            container.hidden = true;
+            return;
+        }
+        container.hidden = false;
+        this.terminals.forEach((session) => {
+            const tab = document.createElement('div');
+            tab.className = 'term-tab';
+            tab.dataset.id = session.id;
+            if (session.id === this.activeTermId) tab.classList.add('active');
+            const main = document.createElement('button');
+            main.type = 'button';
+            main.className = 'term-tab-main';
+            main.setAttribute('role', 'tab');
+            main.setAttribute('aria-selected', String(session.id === this.activeTermId));
+            main.title = session.title || `Terminal ${session.number}`;
+            const dot = document.createElement('span');
+            dot.className = 'term-tab-dot';
+            dot.dataset.state = session.status;
+            const title = document.createElement('span');
+            title.className = 'term-tab-title';
+            title.textContent = session.title || `Terminal ${session.number}`;
+            main.append(dot, title);
+            const close = document.createElement('button');
+            close.type = 'button';
+            close.className = 'term-tab-close';
+            close.setAttribute('aria-label', `Close terminal ${session.number}`);
+            close.title = 'Close terminal';
+            close.textContent = '×';
+            tab.append(main, close);
+            container.appendChild(tab);
+            session.tabEl = tab;
+            session.titleEl = title;
+            session.dotEl = dot;
+        });
+        const add = document.createElement('button');
+        add.type = 'button';
+        add.className = 'term-tab-add';
+        add.title = this.terminals.length >= MAX_TERMINALS ? 'Maximum 8 terminals open' : 'New terminal';
+        add.setAttribute('aria-label', 'New terminal');
+        add.textContent = '+';
+        add.disabled = this.terminals.length >= MAX_TERMINALS;
+        container.appendChild(add);
+    }
+
+    updateTerminalTitle(session, raw) {
+        if (!this.terminals.includes(session) || session.pinnedTitle) return;
+        const clean = String(raw || '').replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 80);
+        session.title = clean;
+        if (session.titleEl) session.titleEl.textContent = clean || `Terminal ${session.number}`;
+        if (session.tabEl) session.tabEl.querySelector('.term-tab-main')?.setAttribute('title', clean || `Terminal ${session.number}`);
+        this.scheduleTermSessionSave();
+    }
+
+    updateTerminalControls() {
+        const has = Boolean(this.getActiveTerminal());
+        $('terminal-shell')?.classList.toggle('is-empty', !has);
+        const empty = $('terminal-empty');
+        if (empty) empty.hidden = has;
+        const ids = ['term-clear', 'term-copy', 'term-paste', 'term-reconnect', 'term-close', 'term-close-all'];
+        ids.forEach((id) => {
+            const el = $(id);
+            if (el) el.disabled = !has;
+        });
+        const down = $('term-font-down');
+        const up = $('term-font-up');
+        if (down) down.disabled = !has || this.termFontSize <= 9;
+        if (up) up.disabled = !has || this.termFontSize >= 24;
+        $$('#terminal-keys .term-key').forEach((button) => {
+            button.disabled = !has;
+        });
+        const newButton = $('term-new');
+        if (newButton) newButton.disabled = this.terminals.length >= MAX_TERMINALS;
+    }
+
+    setTermFontSize(delta) {
+        const next = clamp(this.termFontSize + delta, 9, 24);
+        if (next === this.termFontSize) return;
+        this.termFontSize = next;
+        this.termConfig.fontSize = next;
+        this.saveTermConfig();
+        this.terminals.forEach((session) => {
+            session.term.options.fontSize = next;
+        });
+        this.updateTerminalControls();
+        this.scheduleTermFit();
+        const session = this.getActiveTerminal();
+        if (session) this.focusTerminal(session);
+    }
+
+    focusTerminal(session) {
+        if (!session || this.activeTermId !== session.id) return;
+        if ($('tab-terminal')?.hidden) return;
+        try {
+            session.term.focus();
+        } catch {
+            /* ignore disposed terminal */
+        }
+    }
+
+    scheduleTermFit() {
+        if (this.termFitRaf) cancelAnimationFrame(this.termFitRaf);
+        this.termFitRaf = requestAnimationFrame(() => {
+            this.termFitRaf = 0;
+            this.fitTerminal();
+        });
+    }
+
+    fitTerminal(session = this.getActiveTerminal()) {
+        if (!session || !this.terminals.includes(session)) return;
+        if (session.id !== this.activeTermId) return;
+        if ($('tab-terminal')?.hidden) return;
+        const screen = $('terminal-screen');
+        if (!screen || screen.clientWidth < 40 || screen.clientHeight < 40) return;
+        if (session.term.options.fontSize !== this.termFontSize) session.term.options.fontSize = this.termFontSize;
+        try {
+            session.fit.fit();
+        } catch {
+            /* transient layout during tab switch */
+        }
+    }
+
+    terminalTheme() {
+        const styles = getComputedStyle(document.documentElement);
+        const v = (name, fallback) => styles.getPropertyValue(name).trim() || fallback;
+        const dark = this.resolvedTheme() === 'dark';
+        return {
+            background: 'rgba(0, 0, 0, 0)',
+            foreground: v('--text', dark ? '#e6edf3' : '#111827'),
+            cursor: v('--accent', '#58a6ff'),
+            cursorAccent: v('--bg-inset', '#0e141a'),
+            selectionBackground: v('--accent-soft', dark ? 'rgba(88,166,255,0.25)' : 'rgba(9,105,218,0.2)'),
+            black: dark ? '#0b0f14' : '#24292f',
+            red: v('--red', '#f85149'),
+            green: v('--green', '#3fb950'),
+            yellow: v('--yellow', '#d29922'),
+            blue: v('--accent', '#58a6ff'),
+            magenta: v('--purple', '#a371f7'),
+            cyan: v('--cyan', '#39c5cf'),
+            white: v('--text', '#e6edf3'),
+            brightBlack: v('--text-muted', '#94a3b8'),
+            brightRed: v('--red', '#f85149'),
+            brightGreen: v('--green', '#3fb950'),
+            brightYellow: v('--yellow', '#d29922'),
+            brightBlue: v('--accent', '#58a6ff'),
+            brightMagenta: v('--purple', '#a371f7'),
+            brightCyan: v('--cyan', '#39c5cf'),
+            brightWhite: v('--text', '#e6edf3'),
+        };
+    }
+
+    applyTerminalTheme() {
+        this.terminals.forEach((session) => {
+            try {
+                session.term.options.theme = this.terminalTheme();
+            } catch {
+                /* disposed */
+            }
+        });
+        this.applyTermBackground();
+        if (this.activeTab === 'terminal') this.scheduleTermFit();
+    }
+
+    setSessionStatus(session, state, detail = '') {
+        if (!this.terminals.includes(session)) return;
+        session.status = state;
+        session.detail = detail;
+        if (session.dotEl) session.dotEl.dataset.state = state;
+        if (session.tabEl) session.tabEl.dataset.state = state;
+        if (this.activeTermId === session.id) this.syncTerminalStatus();
+    }
+
+    syncTerminalStatus() {
+        const session = this.getActiveTerminal();
+        this.setTermStatus(session ? session.status : 'idle', session?.detail || '');
+    }
+
+    setTermStatus(state, detail = '') {
+        this.termStatus = state;
+        const status = $('term-status');
+        const text = $('term-status-text');
+        if (!status || !text) return;
+        status.dataset.state = state;
+        const labels = { idle: 'idle', connecting: 'connecting', connected: 'connected', closed: 'disconnected', error: 'error' };
+        text.textContent = detail || labels[state] || state;
+        status.title = detail || '';
+    }
+
+    closeTerminalSocket(session) {
+        if (!session) return;
+        if (session.reconnectTimer) {
+            clearTimeout(session.reconnectTimer);
+            session.reconnectTimer = null;
+        }
+        const ws = session.ws;
+        session.ws = null;
+        session.sentSize = '';
+        session.opened = false;
+        session.attached = false;
+        if (!ws) return;
+        ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null;
+        try {
+            ws.close();
+        } catch {
+            /* already closed */
+        }
+    }
+
+    scheduleTerminalReconnect(session) {
+        if (!session || !this.terminals.includes(session) || !session.serverId) return;
+        if (session.reconnectTimer) return;
+        session.reconnectAttempt = (session.reconnectAttempt || 0) + 1;
+        const attempt = session.reconnectAttempt;
+        const delay = Math.min(5000, 400 * (2 ** Math.min(attempt - 1, 4)));
+        this.setSessionStatus(session, 'connecting', 'reconnecting…');
+        session.reconnectTimer = setTimeout(() => {
+            session.reconnectTimer = null;
+            if (!this.terminals.includes(session) || !session.serverId) return;
+            this.connectTerminal(session, {
+                attachId: session.serverId,
+                after: session.offset || 0,
+                reconnect: true,
+                focus: false,
+            });
+        }, delay);
+    }
+
+    async verifyTerminalSession(session) {
+        if (!session || !this.terminals.includes(session) || !session.serverId) return;
+        if (session.verifying) return;
+        session.verifying = true;
+        const serverId = session.serverId;
+        let alive = null;
+        try {
+            const response = await fetch('/api/terminal/sessions', { cache: 'no-store' });
+            if (response.ok) {
+                const payload = await response.json();
+                const sessions = Array.isArray(payload?.sessions) ? payload.sessions : [];
+                alive = sessions.some((entry) => entry && entry.id === serverId);
+            }
+        } catch {
+            alive = null;
+        } finally {
+            session.verifying = false;
+        }
+        if (!this.terminals.includes(session) || session.serverId !== serverId) return;
+        if (alive === false) {
+            this.markTerminalSessionEnded(session, 'session ended');
+        } else {
+            this.scheduleTerminalReconnect(session);
+        }
+    }
+
+    markTerminalSessionEnded(session, reason) {
+        if (!this.terminals.includes(session)) return;
+        if (session.reconnectTimer) {
+            clearTimeout(session.reconnectTimer);
+            session.reconnectTimer = null;
+        }
+        session.hasExited = true;
+        session.attached = false;
+        session.serverId = null;
+        session.term.write(`\r\n\x1b[2m[${reason} — press Restart for a new session]\x1b[0m\r\n`);
+        this.setSessionStatus(session, 'closed', reason);
+        this.saveTermSessionMeta();
+    }
+
+    handleTerminalExit(session, rawStatus) {
+        if (!this.terminals.includes(session)) return;
+        const status = String(rawStatus || 'shell exited').trim();
+        const reason = /^success$/i.test(status) ? 'shell exited' : (status || 'shell exited');
+        this.markTerminalSessionEnded(session, reason);
+    }
+
+    connectTerminal(session, options = {}) {
+        if (!session || !this.terminals.includes(session)) return;
+        if (session.ws && (session.ws.readyState === WebSocket.OPEN || session.ws.readyState === WebSocket.CONNECTING)) {
+            return;
+        }
+        if (session.reconnectTimer) {
+            clearTimeout(session.reconnectTimer);
+            session.reconnectTimer = null;
+        }
+        const attachId = options.attachId || null;
+        const hasAfter = options.after !== null && options.after !== undefined && Number.isFinite(Number(options.after));
+        const after = hasAfter ? Math.max(0, Math.floor(Number(options.after))) : null;
+        if (this.activeTermId === session.id) this.fitTerminal(session);
+        const cols = session.term.cols || 80;
+        const rows = session.term.rows || 24;
+        const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+        let url = `${proto}//${location.host}/ws/terminal?cols=${cols}&rows=${rows}`;
+        if (attachId) {
+            url += `&id=${encodeURIComponent(attachId)}`;
+            if (after !== null) url += `&after=${after}`;
+        }
+        const ws = new WebSocket(url);
+        ws.binaryType = 'arraybuffer';
+        session.ws = ws;
+        session.sentSize = '';
+        session.opened = false;
+        session.attached = false;
+        session.focusOnAttach = options.focus !== false;
+        if (!options.reconnect) session.reconnectAttempt = 0;
+        this.setSessionStatus(session, 'connecting', options.reconnect ? 'reconnecting…' : '');
+        ws.onopen = () => {
+            if (session.ws !== ws) return;
+            session.opened = true;
+            if (this.activeTermId === session.id) this.fitTerminal(session);
+            this.sendTermResize(session, session.term.cols, session.term.rows, true);
+            if (session.focusOnAttach && this.activeTermId === session.id && this.activeTab === 'terminal') {
+                this.focusTerminal(session);
+            }
+        };
+        ws.onmessage = (event) => {
+            if (session.ws !== ws) return;
+            if (event.data instanceof ArrayBuffer) {
+                const bytes = new Uint8Array(event.data);
+                session.offset = (session.offset || 0) + bytes.length;
+                session.term.write(bytes);
+                return;
+            }
+            if (typeof event.data !== 'string') return;
+            let message;
+            try {
+                message = JSON.parse(event.data);
+            } catch {
+                return;
+            }
+            if (!message || typeof message.type !== 'string') return;
+            if (message.type === 'attached') {
+                const id = typeof message.id === 'string' ? message.id : '';
+                if (id) this.rebindTerminalSessionId(session, id);
+                session.attached = true;
+                session.opened = true;
+                session.hasExited = false;
+                session.reconnectAttempt = 0;
+                session.offset = Number(message.offset) || 0;
+                this.setSessionStatus(session, 'connected');
+                this.saveTermSessionMeta();
+                if (this.activeTermId === session.id) {
+                    this.fitTerminal(session);
+                    if (session.focusOnAttach && this.activeTab === 'terminal') this.focusTerminal(session);
+                }
+            } else if (message.type === 'exit') {
+                this.handleTerminalExit(session, message.status);
+            } else if (message.type === 'error') {
+                const detail = String(message.message || 'terminal error');
+                session.term.write(`\r\n\x1b[31m[${detail}]\x1b[0m\r\n`);
+                this.setSessionStatus(session, 'error', detail);
+            }
+        };
+        ws.onerror = () => {
+            /* onclose follows and reports the likely cause */
+        };
+        ws.onclose = () => {
+            if (session.ws !== ws) return;
+            session.ws = null;
+            session.sentSize = '';
+            session.opened = false;
+            const wasAttached = session.attached;
+            session.attached = false;
+            if (session.hasExited) return;
+            if (session.status === 'error') return;
+            if (!this.terminals.includes(session) || this.termUnloading) return;
+            if (wasAttached || session.serverId) {
+                if (options.reconnect && !wasAttached && (session.reconnectAttempt || 0) >= 3) {
+                    this.verifyTerminalSession(session);
+                    return;
+                }
+                this.scheduleTerminalReconnect(session);
+                return;
+            }
+            session.term.write('\r\n\x1b[31m[Could not open shell — the 8-session limit may be reached, or the server is unreachable.]\x1b[0m\r\n');
+            this.setSessionStatus(session, 'error', 'connection failed');
+        };
+    }
+
+    transformTerminalInput(session, data) {
+        const mods = session.mods;
+        if (!mods.ctrl && !mods.alt) return data;
+        let output = data;
+        if (data.length === 1) {
+            if (mods.ctrl) {
+                const upper = data.toUpperCase();
+                const code = upper.charCodeAt(0);
+                if (code >= 64 && code <= 95) output = String.fromCharCode(code - 64);
+                else if (data === ' ') output = '\x00';
+                else if (data === '?') output = '\x7f';
+            }
+            if (mods.alt) output = `\x1b${output}`;
+        }
+        this.clearTermMods(session);
+        return output;
+    }
+
+    sendTermInput(session, data, raw = false) {
+        if (!session) return;
+        if (session.pinnedTitle) session.pinnedTitle = false;
+        const ws = session.ws;
+        if (!ws || ws.readyState !== WebSocket.OPEN) return;
+        const payload = raw ? data : this.transformTerminalInput(session, data);
+        const encoded = this.termEncoder.encode(payload);
+        const frame = new Uint8Array(encoded.length + 1);
+        frame[0] = 0x69; // 'i'
+        frame.set(encoded, 1);
+        ws.send(frame);
+    }
+
+    sendTermResize(session, cols, rows, force = false) {
+        if (!session) return;
+        const ws = session.ws;
+        if (!ws || ws.readyState !== WebSocket.OPEN) return;
+        const key = `${cols}x${rows}`;
+        if (!force && key === session.sentSize) return;
+        const frame = new Uint8Array(5);
+        frame[0] = 0x72; // 'r'
+        frame[1] = (cols >> 8) & 0xff;
+        frame[2] = cols & 0xff;
+        frame[3] = (rows >> 8) & 0xff;
+        frame[4] = rows & 0xff;
+        ws.send(frame);
+        session.sentSize = key;
+    }
+
+    updateTermModKeys(session) {
+        if (!session || this.activeTermId !== session.id) return;
+        $$('#terminal-keys [data-mod]').forEach((button) => {
+            button.setAttribute('aria-pressed', String(Boolean(session.mods[button.dataset.mod])));
+        });
+    }
+
+    clearTermMods(session) {
+        if (!session) return;
+        if (!session.mods.ctrl && !session.mods.alt) return;
+        session.mods.ctrl = false;
+        session.mods.alt = false;
+        this.updateTermModKeys(session);
+    }
+
+    /* ---- Mobile touch selection & clipboard ---- */
+
+    setupTerminalTouchSelection() {
+        const screen = $('terminal-screen');
+        if (!screen) return;
+        const capture = { passive: false, capture: true };
+        screen.addEventListener('touchstart', (event) => this.onTerminalTouchStart(event), capture);
+        screen.addEventListener('touchmove', (event) => this.onTerminalTouchMove(event), capture);
+        screen.addEventListener('touchend', (event) => this.onTerminalTouchEnd(event), capture);
+        screen.addEventListener('touchcancel', (event) => this.onTerminalTouchEnd(event), capture);
+        // Browsers can stop delivering touchmove/touchend after a long-press
+        // gesture, but pointer events keep flowing. Use them to drag and end
+        // the selection once it has started.
+        screen.addEventListener('pointerdown', (event) => {
+            if (event.pointerType !== 'mouse') this.termLastPointerId = event.pointerId;
+        }, capture);
+        screen.addEventListener('pointermove', (event) => this.onTerminalPointerMove(event), capture);
+        screen.addEventListener('pointerup', (event) => this.onTerminalPointerEnd(event), capture);
+        screen.addEventListener('pointercancel', (event) => this.onTerminalPointerEnd(event), capture);
+        screen.addEventListener('contextmenu', (event) => {
+            if (this.termTouch?.selecting || Date.now() - this.termLastTouchAt < 1500) {
+                event.preventDefault();
+            }
+        }, true);
+    }
+
+    onTerminalPointerMove(event) {
+        const state = this.termTouch;
+        if (!state || event.pointerType === 'mouse') return;
+        if (state.pointerId == null) state.pointerId = event.pointerId;
+        if (event.pointerId !== state.pointerId || !state.selecting) return;
+        if (event.cancelable) event.preventDefault();
+        state.lastX = event.clientX;
+        state.lastY = event.clientY;
+        this.updateTerminalTouchSelection(state, { clientX: event.clientX, clientY: event.clientY });
+    }
+
+    onTerminalPointerEnd(event) {
+        const state = this.termTouch;
+        if (!state || event.pointerType === 'mouse') return;
+        if (state.pointerId != null && event.pointerId !== state.pointerId) return;
+        if (state.selecting) {
+            if (event.cancelable) event.preventDefault();
+            event.stopPropagation();
+        }
+        this.cancelTerminalTouch();
+        this.termLastTouchAt = Date.now();
+        this.updateTermSelectionBar();
+    }
+
+    onTerminalTouchStart(event) {
+        this.termLastTouchAt = Date.now();
+        if (event.touches.length !== 1) {
+            if (this.termTouch) this.cancelTerminalTouch();
+            return;
+        }
+        if (event.target?.closest?.('.term-selection-bar')) return;
+        const session = this.getActiveTerminal();
+        if (!session || this.activeTab !== 'terminal' || $('tab-terminal')?.hidden) return;
+        if (!event.target?.closest?.('.terminal-session.active')) return;
+        if (this.termTouch) this.cancelTerminalTouch();
+        const touch = event.touches[0];
+        const state = {
+            sessionId: session.id,
+            identifier: touch.identifier,
+            pointerId: this.termLastPointerId,
+            startX: touch.clientX,
+            startY: touch.clientY,
+            lastX: touch.clientX,
+            lastY: touch.clientY,
+            selecting: false,
+            moved: false,
+            timer: 0,
+            autoScrollTimer: 0,
+            edgeDir: 0,
+            anchorMin: 0,
+            anchorMax: 0,
+        };
+        state.timer = setTimeout(() => this.beginTerminalTouchSelection(state), 380);
+        this.termTouch = state;
+    }
+
+    beginTerminalTouchSelection(state) {
+        state.timer = 0;
+        if (this.termTouch !== state) return;
+        const session = this.getActiveTerminal();
+        if (!session || session.id !== state.sessionId) return;
+        const cell = this.terminalCellAt(session, state.startX, state.startY);
+        if (!cell) return;
+        state.selecting = true;
+        const word = this.terminalWordRange(session, cell);
+        const cols = session.term.cols;
+        state.anchorMin = cell.row * cols + word.start;
+        state.anchorMax = cell.row * cols + word.end;
+        try {
+            session.term.select(word.start, cell.row, word.end - word.start + 1);
+            session.term.textarea?.blur();
+        } catch {
+            /* ignore transient selection errors */
+        }
+        $('terminal-screen')?.classList.add('term-touch-selecting');
+        this.updateTermSelectionBar();
+    }
+
+    onTerminalTouchMove(event) {
+        const state = this.termTouch;
+        if (!state) return;
+        const touch = Array.from(event.touches).find((entry) => entry.identifier === state.identifier);
+        if (!touch) return;
+        state.lastX = touch.clientX;
+        state.lastY = touch.clientY;
+        if (state.selecting) {
+            event.preventDefault();
+            event.stopPropagation();
+            this.updateTerminalTouchSelection(state, touch);
+            return;
+        }
+        if (state.moved) return;
+        if (Math.abs(touch.clientX - state.startX) > 10 || Math.abs(touch.clientY - state.startY) > 10) {
+            state.moved = true;
+            if (state.timer) {
+                clearTimeout(state.timer);
+                state.timer = 0;
+            }
+        }
+    }
+
+    updateTerminalTouchSelection(state, touch) {
+        const session = this.getActiveTerminal();
+        if (!session || session.id !== state.sessionId) return;
+        const screenEl = session.el.querySelector('.xterm-screen');
+        if (!screenEl) return;
+        const rect = screenEl.getBoundingClientRect();
+        const edge = 26;
+        if (touch.clientY < rect.top + edge) state.edgeDir = -1;
+        else if (touch.clientY > rect.bottom - edge) state.edgeDir = 1;
+        else state.edgeDir = 0;
+        if (state.edgeDir && !state.autoScrollTimer) {
+            state.autoScrollTimer = setInterval(() => {
+                const active = this.getActiveTerminal();
+                if (this.termTouch !== state || !state.selecting || !active || active.id !== state.sessionId) {
+                    this.stopTerminalTouchAutoScroll(state);
+                    return;
+                }
+                active.term.scrollLines(state.edgeDir);
+                this.applyTerminalTouchSelection(state, active, { clientX: state.lastX, clientY: state.lastY });
+            }, 90);
+        } else if (!state.edgeDir && state.autoScrollTimer) {
+            this.stopTerminalTouchAutoScroll(state);
+        }
+        this.applyTerminalTouchSelection(state, session, touch);
+    }
+
+    stopTerminalTouchAutoScroll(state) {
+        if (state.autoScrollTimer) {
+            clearInterval(state.autoScrollTimer);
+            state.autoScrollTimer = 0;
+        }
+    }
+
+    applyTerminalTouchSelection(state, session, point) {
+        const cell = this.terminalCellAt(session, point.clientX, point.clientY);
+        if (!cell) return;
+        const cols = session.term.cols;
+        const current = cell.row * cols + cell.col;
+        let start;
+        let end;
+        if (current < state.anchorMin) {
+            start = current;
+            end = state.anchorMax;
+        } else if (current > state.anchorMax) {
+            start = state.anchorMin;
+            end = current;
+        } else {
+            start = state.anchorMin;
+            end = state.anchorMax;
+        }
+        const startRow = Math.floor(start / cols);
+        const startCol = start - startRow * cols;
+        try {
+            session.term.select(startCol, startRow, end - start + 1);
+        } catch {
+            /* ignore out-of-range selections */
+        }
+        this.updateTermSelectionBar();
+    }
+
+    onTerminalTouchEnd(event) {
+        const state = this.termTouch;
+        if (!state) return;
+        const still = Array.from(event.touches || []).some((entry) => entry.identifier === state.identifier);
+        if (still) return;
+        if (state.selecting) {
+            event.preventDefault();
+            event.stopPropagation();
+        }
+        this.cancelTerminalTouch();
+        this.termLastTouchAt = Date.now();
+        this.updateTermSelectionBar();
+    }
+
+    cancelTerminalTouch() {
+        const state = this.termTouch;
+        if (!state) return;
+        if (state.timer) clearTimeout(state.timer);
+        this.stopTerminalTouchAutoScroll(state);
+        this.termTouch = null;
+        $('terminal-screen')?.classList.remove('term-touch-selecting');
+    }
+
+    terminalCellAt(session, clientX, clientY) {
+        const screenEl = session.el.querySelector('.xterm-screen');
+        if (!screenEl) return null;
+        const rect = screenEl.getBoundingClientRect();
+        if (rect.width < 1 || rect.height < 1) return null;
+        const term = session.term;
+        const cols = Math.max(1, term.cols);
+        const rows = Math.max(1, term.rows);
+        const dims = term._core?._renderService?.dimensions?.css;
+        let cellW = dims?.cell?.width;
+        let cellH = dims?.cell?.height;
+        if (!Number.isFinite(cellW) || cellW <= 0) cellW = rect.width / cols;
+        if (!Number.isFinite(cellH) || cellH <= 0) cellH = rect.height / rows;
+        const relX = clamp(clientX - rect.left, 0, Math.max(0, rect.width - 0.01));
+        const relY = clamp(clientY - rect.top, 0, Math.max(0, rect.height - 0.01));
+        const col = clamp(Math.floor(relX / cellW), 0, cols - 1);
+        const viewRow = clamp(Math.floor(relY / cellH), 0, rows - 1);
+        const buffer = term.buffer.active;
+        const maxRow = Math.max(0, buffer.length - 1);
+        const row = clamp(buffer.viewportY + viewRow, 0, maxRow);
+        return { col, row, viewRow };
+    }
+
+    terminalWordRange(session, cell) {
+        const line = session.term.buffer.active.getLine(cell.row);
+        if (!line) return { start: cell.col, end: cell.col };
+        const text = line.translateToString(true);
+        if (!text) return { start: cell.col, end: cell.col };
+        const col = Math.min(cell.col, session.term.cols - 1);
+        if (col >= text.length) return { start: col, end: col };
+        if (/\s/.test(text[col])) return { start: col, end: col };
+        let start = col;
+        while (start > 0 && !/\s/.test(text[start - 1])) start -= 1;
+        let end = col;
+        while (end < text.length - 1 && !/\s/.test(text[end + 1])) end += 1;
+        return { start, end };
+    }
+
+    updateTermSelectionBar() {
+        const bar = $('term-selection-bar');
+        if (!bar) return;
+        const session = this.getActiveTerminal();
+        const text = session ? session.term.getSelection() : '';
+        if (!text) {
+            bar.hidden = true;
+            return;
+        }
+        const count = $('term-selection-count');
+        if (count) count.textContent = `${text.length} selected`;
+        bar.hidden = false;
+    }
+
+    copyTextFallback(text) {
+        const area = document.createElement('textarea');
+        area.value = text;
+        area.setAttribute('readonly', '');
+        area.setAttribute('aria-hidden', 'true');
+        area.style.position = 'fixed';
+        area.style.top = '0';
+        area.style.left = '-9999px';
+        area.style.width = '1px';
+        area.style.height = '1px';
+        area.style.opacity = '0';
+        area.style.fontSize = '16px';
+        document.body.appendChild(area);
+        let copied = false;
+        try {
+            area.focus({ preventScroll: true });
+            area.select();
+            area.setSelectionRange(0, text.length);
+            copied = document.execCommand('copy');
+        } catch {
+            copied = false;
+        }
+        area.remove();
+        return copied;
+    }
+
+    async copyTerminalSelection() {
+        const session = this.getActiveTerminal();
+        if (!session) return;
+        const text = session.term.getSelection();
+        if (!text) {
+            this.toast('Select terminal text first (long-press and drag on a phone, or drag on desktop), then tap Copy', 'info');
+            if (!window.matchMedia('(pointer: coarse)').matches) this.focusTerminal(session);
+            return;
+        }
+        let copied = false;
+        if (window.isSecureContext && navigator.clipboard?.writeText) {
+            try {
+                await navigator.clipboard.writeText(text);
+                copied = true;
+            } catch {
+                /* fall back to execCommand below */
+            }
+        }
+        if (!copied) copied = this.copyTextFallback(text);
+        this.toast(
+            copied
+                ? `Copied ${text.length} character${text.length === 1 ? '' : 's'}`
+                : 'Copy unavailable — select the text and use your browser\'s copy action',
+            copied ? 'success' : 'error'
+        );
+        if (!window.matchMedia('(pointer: coarse)').matches) this.focusTerminal(session);
+    }
+
+    openTerminalPasteDialog(session) {
+        if (!session) return;
+        this.termPasteSessionId = session.id;
+        const input = $('term-paste-input');
+        if (input) input.value = '';
+        this.showModal('term-paste-modal');
+        requestAnimationFrame(() => input?.focus({ preventScroll: true }));
+    }
+
+    tryTerminalPasteExec() {
+        const input = $('term-paste-input');
+        if (!input) return;
+        input.focus({ preventScroll: true });
+        // Try execCommand('paste') — works on some mobile browsers from a button click
+        // even on plain HTTP. If it fails, user falls back to manual long-press Paste.
+        let ok = false;
+        try { ok = document.execCommand('paste'); } catch { ok = false; }
+        if (ok && input.value) {
+            this.toast('Pasted from clipboard', 'success');
+        } else {
+            this.toast('Could not auto-paste — long-press the box and choose Paste', 'info');
+        }
+    }
+
+    insertTerminalPaste() {
+        const input = $('term-paste-input');
+        const text = input?.value || '';
+        const session = this.terminals.find((entry) => entry.id === this.termPasteSessionId)
+            || this.getActiveTerminal();
+        this.hideModal('term-paste-modal');
+        if (!text) {
+            this.toast('Nothing to paste', 'info');
+            return;
+        }
+        if (!session) return;
+        this.sendTermInput(session, text, true);
+        this.focusTerminal(session);
+        this.toast(`Pasted ${text.length} character${text.length === 1 ? '' : 's'}`, 'success');
+    }
+
+    async pasteTerminal() {
+        const session = this.getActiveTerminal();
+        if (!session) return;
+        if (window.isSecureContext && navigator.clipboard?.readText) {
+            try {
+                const text = await navigator.clipboard.readText();
+                if (text) {
+                    this.sendTermInput(session, text, true);
+                    this.toast(`Pasted ${text.length} character${text.length === 1 ? '' : 's'}`, 'success');
+                } else {
+                    this.toast('Clipboard is empty', 'info');
+                }
+                this.focusTerminal(session);
+                return;
+            } catch {
+                /* permission denied or blocked — fall back to manual paste box */
+            }
+        }
+        this.openTerminalPasteDialog(session);
+    }
+
+    // Backwards-compatible getters for the active terminal (used by tests / console).
+    get term() {
+        return this.getActiveTerminal()?.term || null;
+    }
+
+    get termWs() {
+        return this.getActiveTerminal()?.ws || null;
+    }
+
+    get termFit() {
+        return this.getActiveTerminal()?.fit || null;
+    }
+
+    get termMods() {
+        return this.getActiveTerminal()?.mods || { ctrl: false, alt: false };
     }
 
     /* ---------------- Toast ---------------- */

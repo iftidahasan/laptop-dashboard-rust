@@ -23,7 +23,7 @@ cd laptop-dashboard-rust
 
 | Tab | Data | Refresh |
 |-----|------|---------|
-| **Charts** | CPU (per-core), memory stack, network stack, temperature, disk, battery; 1m–24h ranges; PNG/CSV export | 5 s |
+| **Charts** | CPU usage + temperature (dual-axis, plus optional per-core), memory stack, network stack, disk, battery; 1m–24h ranges; PNG/CSV export | 5 s |
 | **Processes** | Top 100 by CPU+memory, sortable, tree view, user/CPU/memory filters, kill with confirmation | 10 s |
 | **Ports** | Listening TCP/UDP sockets with PID, process, user, command, service name; state filters; kill-on-port | 15 s |
 | **Services** | systemd units + Docker containers; start/stop/restart/reload/enable/disable + logs | 30 s |
@@ -35,12 +35,16 @@ cd laptop-dashboard-rust
 | **Logs** | journalctl, dmesg, docker logs; filters, search highlight, auto-scroll, export | On demand |
 | **System** | DMI hardware, kernel cmdline, modules, environment, package count | On demand |
 | **Control** | Display, volume, brightness, media, mic, Bluetooth, keyboard backlight, lock/sleep/hibernate | On demand |
+| **Terminal** | Real PTY login shell (`$SHELL -l`, xterm.js) with persistent background sessions (survive reloads/page closes/disconnects), multiple tabs (up to 8, opens only on request), iPhone-friendly fullscreen, custom background image with opacity/blur/dim, long-press touch selection + copy/paste/restart/clear, and a phone special-key row (Esc/Tab/^C/sticky Ctrl+Alt/arrows/literals) | Live |
 
 Plus: dark/light/auto theme, 3 width modes, high-contrast mode, threshold alerts
-with browser notifications, command palette, keyboard shortcuts, and a
-phone-optimized layout (compact 2×2 cards, touch-sized controls, scrollable
-tabs, stacked process/service cards, bottom-sheet dialogs, notch/safe-area
-insets).
+with browser notifications, command palette, keyboard shortcuts, an installable
+PWA manifest, and a phone-optimized layout (compact 2×2 cards, touch-sized
+controls, scrollable tabs, stacked process/service cards, bottom-sheet dialogs,
+notch/safe-area insets). Terminal shells keep running on the server across
+dashboard tab switches, page reloads, page closes, and network drops; the
+Terminal tab starts empty until you press **New terminal** and restores live
+sessions when you come back.
 
 ---
 
@@ -61,8 +65,8 @@ insets).
 - **Linux** (reads `/proc`, `/sys`; uses `systemctl`, `docker`, `journalctl`,
   `nvidia-smi` when present)
 - **Rust 1.70+** to build
-- No runtime dependencies; Chart.js is vendored under `static/vendor/` so the
-  dashboard works without internet access
+- No runtime dependencies; Chart.js and xterm.js are vendored under
+  `static/vendor/` so the dashboard works without internet access
 
 ---
 
@@ -86,6 +90,11 @@ systemctl --user enable --now laptop-dashboard.service
 
 See `AGENTS.md` for a complete unit file. The server binds `0.0.0.0:8080`, so
 the same dashboard is reachable through loopback, Tailscale, and the LAN.
+
+> **Terminal + systemd:** the Terminal tab spawns a real login shell as the
+> service user. Do not enable `ProtectSystem=strict`, `ProtectHome=read-only`,
+> or `NoNewPrivileges=true` on the unit, or the shell cannot write `$HOME` or
+> run `sudo`. Access control is the network boundary (tailnet/firewall).
 
 ### Hosted apps
 
@@ -115,6 +124,7 @@ registry; see `AGENTS.md`.
 | Key | Action |
 |-----|--------|
 | `1`…`9`, `0` | Switch tabs |
+| `~` | Open Terminal tab |
 | `←` / `→` / `Home` / `End` | Move between tabs when the tab strip is focused |
 | `Ctrl/Cmd+K` or `/` | Command palette |
 | `T` | Toggle theme |
@@ -141,9 +151,11 @@ registry; see `AGENTS.md`.
                      └──────────────┘
 ```
 
-- **Backend:** `src/main.rs` — collectors, WebSocket fanout, REST, control allowlist
-- **Frontend:** `static/index.html`, `app.css`, `dashboard.js`, vendored Chart.js
+- **Backend:** `src/main.rs` — collectors, WebSocket fanout, REST, control allowlist, PTY terminal (`portable-pty`)
+- **Frontend:** `static/index.html`, `app.css`, `dashboard.js`, vendored Chart.js + xterm.js
 - **Real-time:** WebSocket push (no polling); exponential-backoff reconnect
+- **Terminal:** WebSocket `/ws/terminal` bridges xterm.js to real server-owned PTY login shells persisted in `AppState` (1 MiB output ring per session, attach/detach without killing, replay from byte offset); same-origin `Origin` check, max 8 sessions, explicit close via `POST /api/terminal/close`. Live sessions are restored on page load from `GET /api/terminal/sessions` + `localStorage` metadata (`ld.term.sessions.v1`); background/font settings persist in `ld.term.v1`. Mobile long-press selection uses public xterm selection APIs plus a floating Copy/Clear bar; when a phone browser blocks direct clipboard reads (plain HTTP or denied permission), **Paste** opens a textarea sheet for the native long-press Paste action
+- **PWA:** `/manifest.webmanifest` plus icons makes the dashboard installable to an iPhone Home Screen (standalone); the **Full** button uses CSS fullscreen so it works in iOS Safari
 - **Security:** no auth; keep it on a trusted tailnet/LAN; CSRF header + validation on mutating endpoints
 
 ---
@@ -170,10 +182,13 @@ GET  /api/disks             → DiskInfo[]
 GET  /api/network           → NetworkSnapshot
 GET  /api/logs              → LogsResponse
 GET  /api/health            → { status, version }
+GET  /api/terminal/sessions → { sessions: [{ id, created_at }] }
+GET  /manifest.webmanifest  → PWA manifest (application/manifest+json)
 POST /api/control           → ControlResponse
 POST /api/process/kill      → ControlResponse
 POST /api/service/action    → ControlResponse
 POST /api/apps/action       → ControlResponse
+POST /api/terminal/close    → ControlResponse
 ```
 
 ### WebSocket `/ws`
@@ -195,6 +210,20 @@ POST /api/apps/action       → ControlResponse
 { "type": "Battery",   "data": {...} }   // 30s
 { "type": "Disks",     "data": [...] }   // 30s
 ```
+
+### WebSocket `/ws/terminal`
+
+Persistent PTY shells for the Terminal tab. Upgrading without `id` creates a
+server-owned session; `?id=<uuid>` attaches and `after=<byte-offset>` resumes
+output. The server sends text JSON `{"type":"attached","id":…,"offset":…}`
+first, then binary raw PTY output (buffered in a 1 MiB ring while detached),
+and JSON `{"type":"exit"|"error", …}` events. Client → server binary frames are
+`i` + input and `r` + big-endian `cols`/`rows`. Closing the socket only
+detaches; up to 8 shells keep running until natural exit or explicit
+`POST /api/terminal/close` (**Close** / **Close all** / **Restart** in the UI).
+The page restores live sessions on load via `GET /api/terminal/sessions`. See
+[`docs/api.md`](docs/api.md#websocket-wsterminal) for the full protocol, Origin
+rule, and session cap.
 
 Full spec: [`docs/api.md`](docs/api.md)
 
@@ -252,6 +281,12 @@ at 390×844) and stored under `docs/`.
 - **App controls are registry-scoped** — `/api/apps/action` only accepts ids
   from `APP_REGISTRY` and only runs `systemctl --user`; it cannot touch
   arbitrary system units.
+- **Terminal is a real shell** — `/ws/terminal` runs persistent `$SHELL -l`
+  shells as your user, including `sudo`, and keeps them running in the
+  background until closed. Browser upgrades must have an `Origin` matching
+  `Host` (cross-site WebSocket hijacking guard), `POST /api/terminal/close`
+  requires the CSRF header and validates ids, and concurrent sessions are
+  capped at 8, but there is no login: treat port 8080 as remote shell access.
 - **Read-only monitoring by default** — control actions only run when you click
   them; the backend never shells out with interpolated strings
 
@@ -268,3 +303,4 @@ MIT — use freely.
 - [sysinfo](https://github.com/GuillaumeGomez/sysinfo) — cross-platform system info
 - [Axum](https://github.com/tokio-rs/axum) — ergonomic web framework
 - [Chart.js](https://www.chartjs.org/) — charts (vendored 4.4.1)
+- [xterm.js](https://xtermjs.org/) — terminal emulator (vendored 5.5.0 + fit/web-links addons)

@@ -1,16 +1,16 @@
 # AGENTS.md — Instructions for AI Agents Working on This Repo
 
 ## Project Overview
-**Laptop System Dashboard** — Real-time Linux system monitor. Single Rust binary (~3.7MB stripped), Axum + sysinfo + tokio. WebSocket live updates. Static SPA (custom CSS, vanilla JS, vendored Chart.js) with 12 tabs: Charts, Processes, Ports, Services, Apps, Sensors, Battery, Disks, Network, Logs, System, Control.
+**Laptop System Dashboard** — Real-time Linux system monitor. Single Rust binary (~3.7MB stripped), Axum + sysinfo + tokio + portable-pty. WebSocket live updates. Static SPA (custom CSS, vanilla JS, vendored Chart.js + xterm.js) with 13 tabs: Charts, Processes, Ports, Services, Apps, Sensors, Battery, Disks, Network, Logs, System, Control, Terminal.
 
 ## Critical Rules
 
 ### DO NOT
-- ❌ Add build steps (npm, webpack, vite, etc.) — frontend is static; Chart.js is vendored under `static/vendor/`
+- ❌ Add build steps (npm, webpack, vite, etc.) — frontend is static; Chart.js and xterm.js are vendored under `static/vendor/`
 - ❌ Split `main.rs` into multiple files — single-file deployable binary is a feature
-- ❌ Add external runtime dependencies — only `sysinfo`, `axum`, `tokio`, `serde`, `uuid`, `tower-http`, `tracing`, `futures-util`, `anyhow`
+- ❌ Add external runtime dependencies — only `sysinfo`, `axum`, `tokio`, `serde`, `uuid`, `tower-http`, `tracing`, `futures-util`, `anyhow`, `portable-pty`
 - ❌ Change bind address from `0.0.0.0:8080` — Tailscale/phone access is a feature
-- ❌ Add authentication/HTTPS — not the threat model; document trusted-network use instead
+- ❌ Add authentication/HTTPS — not the threat model; document trusted-network use instead. The PTY terminal is consequently a real shell for anyone who can reach port 8080, so keep `/ws/terminal` gated by the same-origin `Origin` check and warn in docs.
 - ❌ Let mutating endpoints run without the CSRF header or argument validation
 
 ### DO
@@ -49,6 +49,88 @@ Server → Client: { "type": "Init|Resources|Ports|Processes|Services|Apps|Senso
 ```
 Message types are **tagged enums** — add new variants to `WsMessage` enum and
 include the payload in `InitData`.
+
+### Terminal WebSocket (`/ws/terminal`) and persistent sessions
+- Real PTY via `portable-pty`: spawns `$SHELL -l` (fallback `/bin/bash`) as the
+  service user with `TERM=xterm-256color`, cwd `$HOME`.
+- **Server-owned persistent sessions**: `AppState.terminals` is a
+  `TerminalRegistry` (UUID id → `Arc<TerminalSession>`, max 8). Each session
+  has a writer thread (input/resize, owns PTY master), a reader thread (drains
+  PTY output into a 1 MiB `TerminalBuffer` ring with absolute byte offsets,
+  broadcasts `TerminalEvent::Output`/`Exit` on a 512-slot channel, waits the
+  child, sets `exit_status`, and removes itself from the registry), and a
+  `terminate()` that SIGHUPs the shell + sends `Close` so the writer drops the
+  PTY master (hanging up foreground jobs).
+- Query params: `cols`, `rows` (clamped to 20–400 × 5–200), optional `id`
+  (attach to live session; 404 if missing/exited), optional `after` (byte
+  offset; omitted/out-of-range replays the retained ring). No `id` creates a
+  new session; 503 at 8 live sessions. **Disconnecting the socket only detaches
+  — it never kills the PTY**; output keeps buffering. Natural shell exit sends
+  `exit` and removes the session.
+- Server → client order: text JSON `{"type":"attached","id":"...","offset":N}`
+  first, then binary replay/live PTY output, then text JSON
+  `{"type":"exit","status":"..."}` or `{"type":"error","message":"..."}`.
+  Client → server binary frames: `b'i'` + UTF-8 input bytes, or `b'r'` +
+  big-endian u16 `cols` + big-endian u16 `rows`; text JSON input/resize
+  fallbacks accepted.
+- `GET /api/terminal/sessions` lists live sessions (`{id, created_at}`);
+  `POST /api/terminal/close` with `{"id":...}` (CSRF header required, id
+  validated `[A-Za-z0-9-]{1,64}`) removes + terminates a session. Kept in
+  OpenAPI and `docs/api.md`.
+- Browser upgrades must send an `Origin` matching `Host` (blocks cross-site
+  WebSocket hijacking); clients without `Origin` (websocat/scripts) are allowed.
+- Frontend: xterm.js + fit/web-links addons vendored under `static/vendor/`
+  (loaded with `<script defer>`, no build step).
+- Terminal UI is **multi-session and opt-in**: `switchTab('terminal')` never
+  spawns a shell; the empty state has a **New terminal** button. Sessions live
+  in `dashboard.terminals` (`createTerminal` / `activateTerminal` /
+  `closeTerminal` / `closeAllTerminals` / `restartTerminal`), each with its own
+  xterm, fit addon and `/ws/terminal` socket, capped at 8 client-side too.
+  On load `restoreTerminalSessions()` fetches `/api/terminal/sessions` and
+  recreates UI sessions for live server PTYs, restoring number/title/active
+  from `localStorage` `ld.term.sessions.v1`; pending UI ids (`term-pending-N`)
+  are rebound to the server UUID on `attached`. Reconnect uses `?id=` and
+  `after=<session.offset>` with backoff and a sessions-list verify after 3
+  failed attempts. **Close/Close all/Restart POST `/api/terminal/close`**
+  (`X-Requested-With: fetch`); page unload/`pagehide` only detaches + saves
+  metadata and must NEVER call close. `dashboard.term`/`termWs`/`termFit`/
+  `termMods` proxy the active session for tests. Session titles come from
+  `term.onTitleChange`; each tab has a close button and there is a **Close all**
+  action.
+- Terminal phone/desktop features: special-key row (Esc/Tab/sticky Ctrl/Alt/
+  ^C/arrows/`|`/`~`/`/`/`-`), Clear/Copy/Paste/Restart/A−/A+, and **Full**
+  fullscreen. Fullscreen is CSS (`body.term-fullscreen` + `--term-vv-height` /
+  `--term-vv-top` driven by `visualViewport`) so it works on iOS Safari; native
+  `requestFullscreen()` is only used on `(pointer: fine)` devices. Exits on
+  Esc outside xterm, tab switch, or closing the last terminal.
+- **Mobile text selection/copy**: vendored xterm.js 5.5.0 has no touch
+  selection. `setupTerminalTouchSelection()` attaches capture listeners on
+  `#terminal-screen`: quick tap/swipe left alone (xterm scrolls); ~380 ms
+  long-press anchors the word with public `term.select(col, row, length)`
+  using buffer rows (`buffer.viewportY + viewRow`), dragging extends linear
+  selection with edge auto-scroll. Android/Chrome may stop delivering touch
+  events after a long-press, so pointermove/pointerup also drive/finish the
+  selection; contextmenu is suppressed while selecting. `#term-selection-bar`
+  offers Copy (`copyTerminalSelection()`: Clipboard API → textarea
+  `execCommand('copy')` fallback) and Clear. Do not call `navigator.vibrate`
+  here (headless/without user tap logs a console error).
+- **Mobile paste**: `pasteTerminal()` uses `navigator.clipboard.readText()` only
+  in a secure context when available; if the API is missing or permission is
+  denied (typical for plain `http://` tailnet/LAN access on a phone), it opens
+  `#term-paste-modal`, a textarea sheet where the user long-presses and chooses
+  their phone's Paste action, then **Insert** sends the text to the PTY via
+  `insertTerminalPaste()`.
+- Custom background: **Bg** panel sets image (upload downscaled to ≤1600px
+  JPEG or http(s) URL), opacity, blur (0–100% → 0–24px) and dim (0–100%),
+  rendered by `.term-bg` + `.term-bg-dim` layers under transparent xterm
+  (`allowTransparency: true`). Config (`fontSize`, `bgUrl`, `bgOpacity`,
+  `bgBlur`, `bgDim`) persists in `localStorage` key `ld.term.v1`, with a
+  quota fallback that keeps sliders and warns once if the image is too large.
+- PWA: `GET /manifest.webmanifest` (`api_manifest()`, `include_str!`,
+  `application/manifest+json`) + iOS meta tags and `static/icons/` make the
+  dashboard installable to an iPhone Home Screen (`start_url: /#terminal`).
+- The phone key row (Esc/Tab/Ctrl/Alt/^C/arrows/literals) and
+  `visualViewport`/`ResizeObserver` refit handle mobile keyboards and rotation.
 
 ### Broadcast Intervals (in `start_broadcast`, 5s tick)
 | Data | Counter Modulo | Effective |
@@ -137,6 +219,9 @@ asyncio.run(t())
 | Frontend CSS | `static/app.css` |
 | Frontend JS | `static/dashboard.js` |
 | Vendored Chart.js | `static/vendor/chart.umd.min.js` |
+| Vendored xterm.js | `static/vendor/xterm.js`, `xterm.css`, `xterm-addon-fit.js`, `xterm-addon-web-links.js` |
+| PWA manifest | `static/manifest.webmanifest` (served at `/manifest.webmanifest`, also embedded via `include_str!`) |
+| PWA icons | `static/icons/apple-touch-icon.png`, `icon-192.png`, `icon-512.png` |
 | API docs page | `static/api-docs.html` (served at `/api/docs`) |
 | API Docs | `docs/api.md` |
 | Architecture | `docs/architecture.md` |
@@ -156,6 +241,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 futures-util = "0.3"
 uuid = { version = "1.29", features = ["v4", "serde"] }
 anyhow = "1.0"
+portable-pty = "0.9"
 ```
 
 ## Porting Notes
@@ -199,12 +285,11 @@ StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=laptop-dashboard
 
-# Security hardening
-NoNewPrivileges=true
+# The Terminal tab spawns a real login shell as this user, so the service must
+# be able to write the home directory and use sudo like a normal login session.
+# Access control is the network boundary (Tailscale/LAN); keep port 8080 on a
+# trusted tailnet or firewall it.
 PrivateTmp=true
-ProtectSystem=strict
-ProtectHome=read-only
-ReadWritePaths=/home/whoami/laptop-dashboard-rust
 
 [Install]
 WantedBy=default.target
@@ -232,7 +317,11 @@ systemctl --user disable laptop-dashboard.service
 - Runs on user login, stops on logout (unless `linger` enabled)
 - `Restart=always` — auto-recovers from crashes
 - Binds to `0.0.0.0:8080` — reachable via loopback, Tailscale, and LAN
-- Remote/phone access is the point; no auth, so keep it on a trusted tailnet
+- Remote/phone access is the point; no auth, so keep it on a trusted tailnet.
+  The Terminal tab is a real shell as your user, including sudo: anyone who can
+  load the page from the tailnet/LAN can run commands on the laptop. Do not
+  keep `ProtectSystem=strict`/`ProtectHome=read-only`/`NoNewPrivileges=true` on
+  this unit or the shell cannot write `$HOME` or run sudo.
   or firewall the port (`sudo ufw allow from 100.64.0.0/10 to any port 8080`)
 
 **Hosted app units** (managed by the Apps tab): `laptop-dashboard.service`,

@@ -34,7 +34,9 @@
     <main class="shell" style="padding-top:24px">
         <p class="muted" style="margin-bottom:20px">
             JSON API served on <code>0.0.0.0:8080</code> (loopback, Tailscale, LAN). Control endpoints (<code>POST /api/control</code>, <code>POST /api/process/kill</code>,
-            <code>POST /api/service/action</code>, <code>POST /api/apps/action</code>) require an <code>X-Requested-With</code> or <code>X-CSRF-Token</code> header.
+            <code>POST /api/service/action</code>, <code>POST /api/apps/action</code>, <code>POST /api/terminal/close</code>) require an <code>X-Requested-With</code> or <code>X-CSRF-Token</code> header.
+            The <code>GET /ws/terminal</code> WebSocket runs persistent real login shells as your user (same-origin <code>Origin</code> required, max 8 sessions, attach/detach and replay; <code>GET /api/terminal/sessions</code> lists live sessions, no auth).
+            Full protocol in <code>docs/api.md</code>.
         </p>
         <section class="panel" style="padding:16px">
             <div class="panel-head">

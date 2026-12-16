@@ -15,10 +15,10 @@ reachable through loopback, Tailscale, and the LAN.
 
 | Rule | Detail |
 |------|--------|
-| Content type | `application/json` for all REST endpoints except `/metrics` (`text/plain; version=0.0.4`) |
+| Content type | `application/json` for all REST endpoints except `/metrics` (`text/plain; version=0.0.4`) and `/manifest.webmanifest` (`application/manifest+json`) |
 | CSRF guard | Every `POST` must include `X-Requested-With: XMLHttpRequest` **or** `X-CSRF-Token: <anything>` |
 | Validation | Service names, actions, signals, units and priorities are allowlisted/validated server-side |
-| Auth | None. CSRF headers block cross-site form posts but are not a login; keep the port on a trusted tailnet/LAN |
+| Auth | None. CSRF headers block cross-site form posts but are not a login; keep the port on a trusted tailnet/LAN. `WS /ws/terminal` is a real shell as your user (including sudo). |
 | Errors | JSON body `{ "success": false, "message": "..." }`; no structured error envelope |
 | Status codes | `200` on success (including rejected control actions), `404` for unknown paths/static files |
 
@@ -49,14 +49,18 @@ curl -s -X POST http://127.0.0.1:8080/api/process/kill \
 | GET | `/api/disks` | `DiskInfo[]` |
 | GET | `/api/network` | `NetworkSnapshot` |
 | GET | `/api/logs` | `LogsResponse` |
+| GET | `/api/terminal/sessions` | Live server-side terminal sessions (`{ "sessions": [...] }`) |
 | GET | `/api/health` | `{ "status": "ok", "version": "..." }` |
 | GET | `/api/openapi.json` | OpenAPI 3.0 document |
 | GET | `/api/docs` | Rendered API reference (HTML) |
+| GET | `/manifest.webmanifest` | PWA manifest (`application/manifest+json`) |
 | GET | `/metrics` | Prometheus text exposition |
 | POST | `/api/control` | `ControlResponse` |
 | POST | `/api/process/kill` | `ControlResponse` |
 | POST | `/api/service/action` | `ControlResponse` |
 | POST | `/api/apps/action` | `ControlResponse` |
+| POST | `/api/terminal/close` | `ControlResponse` (terminates a persistent terminal session) |
+| WebSocket | `/ws/terminal` | Persistent PTY shell session (create/attach, binary frames + JSON control) |
 
 ---
 
@@ -473,6 +477,49 @@ Unknown actions and malformed percentages are rejected without executing anythin
 
 ---
 
+## GET `/api/terminal/sessions`
+
+Lists live server-owned PTY sessions, oldest first. A session appears here as
+soon as `/ws/terminal` creates it and disappears when the shell exits or is
+closed via `POST /api/terminal/close`. Disconnecting the WebSocket does **not**
+remove it.
+
+```json
+{
+  "sessions": [
+    { "id": "d6050231-e9b3-4a07-abbb-dd5bca644a34", "created_at": 1797359171468 }
+  ]
+}
+```
+
+`created_at` is Unix epoch milliseconds. IDs are UUID v4 strings; clients must
+treat them as opaque `[A-Za-z0-9-]{1,64}`. No authentication or CSRF header is
+required for this read-only endpoint.
+
+---
+
+## POST `/api/terminal/close`
+
+Explicitly terminate a persistent terminal session and its foreground process
+group (SIGHUP + close PTY master). Requires `X-Requested-With` or
+`X-CSRF-Token`.
+
+```json
+{ "id": "d6050231-e9b3-4a07-abbb-dd5bca644a34" }
+```
+
+The id must be 1–64 ASCII letters/digits/hyphens. Closing an already-closed or
+unknown id is idempotent and still returns `success: true`.
+
+```json
+{ "success": true, "message": "Closed terminal d6050231-e9b3-4a07-abbb-dd5bca644a34" }
+```
+
+Missing CSRF header or an invalid id returns `{ "success": false, "message": ... }`
+with HTTP 200 (same convention as other control endpoints).
+
+---
+
 ## GET `/api/health`
 
 ```json
@@ -600,13 +647,120 @@ async fn main() -> anyhow::Result<()> {
 
 ---
 
+## GET `/manifest.webmanifest`
+
+PWA manifest for installing the dashboard to a phone/desktop Home Screen
+(`start_url: /#terminal`, `display: standalone`, icons under `/static/icons/`).
+Served with `Content-Type: application/manifest+json` from the embedded
+`static/manifest.webmanifest` file.
+
+---
+
+## WebSocket `/ws/terminal`
+
+Real login shell over a PTY (`portable-pty`), rendered with vendored xterm.js
+in the **Terminal** tab. The server owns PTY sessions in `AppState` (registry
+keyed by UUID): a WebSocket attaches to a session and detaches when it closes,
+but detaching never kills the shell. Output is buffered in a 1 MiB ring per
+session (absolute byte offsets) so reconnecting or reloading the page can
+replay what was missed. Sessions survive page reloads/closes, dashboard tab
+switches, and network drops; they end only when the shell exits or the client
+explicitly calls `POST /api/terminal/close` (the UI's **Close** / **Close all**
+/ **Restart** actions). Concurrent sessions are capped at 8.
+
+The UI never opens a shell automatically: the Terminal tab shows an empty state
+until the user presses **New terminal** (or restores live sessions from
+`GET /api/terminal/sessions`). Up to 8 terminal tabs are shown; each terminal
+has its own xterm instance, status, title, and WebSocket attached to its server
+session.
+
+**Upgrade:** `GET /ws/terminal?cols=100&rows=30[&id=<session>&after=<offset>]`
+(WebSocket).
+
+| Query | Meaning |
+|-------|---------|
+| `cols`, `rows` | Initial PTY size, clamped to 20–400 × 5–200 |
+| `id` | Attach to an existing live session; unknown/exited id returns `404` |
+| `after` | Resume from this absolute output byte offset (omitting it replays the full retained buffer; out-of-range offsets fall back to the oldest retained byte) |
+
+No `id` creates a new persistent session (returns `503` when 8 are live).
+Browser upgrades must send an `Origin` matching the request `Host` (blocks
+cross-site WebSocket hijacking); non-browser clients without an `Origin`
+header (e.g. `websocat`) are allowed.
+
+**Shell:** `$SHELL -l` (fallback `/bin/bash`) as the service user, cwd `$HOME`,
+`TERM=xterm-256color`, `COLORTERM=truecolor`. A background reader thread drains
+the PTY into the ring buffer and broadcasts events; a writer thread serializes
+input and `TIOCSWINSZ` resizes. Closing the WebSocket only detaches — the shell
+and foreground jobs keep running. SIGHUP + closing the PTY master happens on
+explicit close or server shutdown.
+
+**Wire protocol:**
+
+| Direction | Frame | Meaning |
+|-----------|-------|---------|
+| Client → Server | binary `i` + UTF-8 bytes | Keystrokes / paste (e.g. `b"ils -la\r"`) |
+| Client → Server | binary `r` + BE u16 cols + BE u16 rows | Resize PTY (`[0x72, 0, 120, 0, 40]`) |
+| Client → Server | text JSON `{"type":"resize","cols":120,"rows":40}` | Resize fallback |
+| Client → Server | text JSON `{"type":"input","data":"pwd\n"}` | Input fallback |
+| Server → Client | text JSON `{"type":"attached","id":"…","offset":0}` | Sent first after upgrade/attach; `offset` is the byte offset of the first replayed byte |
+| Server → Client | binary | Replayed buffered PTY output, then live raw PTY output bytes (feed straight to xterm.js) |
+| Server → Client | text JSON `{"type":"exit","status":"Success"}` | Shell exited (also sent when attaching to a session that just exited) |
+| Server → Client | text JSON `{"type":"error","message":"..."}` | Spawn/setup failed |
+
+If a live client falls behind the 512-event broadcast buffer, the server
+catches it up from the 1 MiB ring using its byte offset, so output is not lost
+until the ring itself wraps. The frontend tracks `session.offset` from
+`attached.offset` plus incoming binary bytes and reconnects with
+`?id=<id>&after=<offset>` to avoid duplicate replay.
+
+**Security:** there is no authentication. The terminal runs a real shell as the
+service user with access to the home directory (the systemd unit intentionally
+does not use `ProtectSystem=strict`/`ProtectHome=read-only`/`NoNewPrivileges`),
+so anyone who can reach port 8080 can run commands and use sudo. Keep it on a
+trusted Tailscale tailnet or firewall the port.
+
+```python
+import asyncio, json, websockets
+
+BASE = "http://127.0.0.1:8080"
+
+async def main():
+    # origin is required by browsers; websocat/scripts may omit it
+    async with websockets.connect(
+        "ws://127.0.0.1:8080/ws/terminal?cols=100&rows=30",
+        origin="http://127.0.0.1:8080",
+    ) as ws:
+        attached = json.loads(await ws.recv())
+        print("session", attached["id"], "offset", attached["offset"])
+        await ws.send(b"i" + b"echo hello; sleep 1\n")
+        for _ in range(8):
+            frame = await ws.recv()
+            if isinstance(frame, bytes):
+                print(frame.decode(errors="replace"), end="")
+    # Socket closed: shell keeps running in the background. Reattach:
+    async with websockets.connect(
+        f"ws://127.0.0.1:8080/ws/terminal?id={attached['id']}&after=0",
+        origin="http://127.0.0.1:8080",
+    ) as ws:
+        print(await ws.recv())  # attached + buffered replay
+    # Explicitly stop it (POST /api/terminal/close with X-Requested-With).
+
+asyncio.run(main())
+```
+
+---
+
 ## Error Responses
 
 | Status | Condition |
 |--------|-----------|
 | `200` | Handled request; control failures are reported in JSON |
-| `404` | Unknown route or missing static file |
+| `403` | `/ws/terminal` upgrade from a mismatched `Origin` |
+| `404` | Unknown route or missing static file; `/ws/terminal?id=…` for an unknown/exited session |
+| `503` | `/ws/terminal` upgrade (new session) when 8 persistent terminal sessions are already open |
 
 There is no rate limiting or authentication: the server is single-user and
 intended for a trusted tailnet/LAN. Anyone who can reach port 8080 can read
-metrics and invoke the CSRF-guarded control endpoints.
+metrics, invoke the CSRF-guarded control endpoints, and open a shell via
+`/ws/terminal`.

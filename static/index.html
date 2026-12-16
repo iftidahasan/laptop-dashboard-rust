@@ -2,13 +2,23 @@
 <html lang="en" data-theme="dark" data-width="wide" data-contrast="normal">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
     <meta name="color-scheme" content="dark light">
     <meta name="theme-color" content="#0b0f14">
     <meta name="description" content="Local and Tailscale-accessible Linux laptop system dashboard">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="Dashboard">
+    <link rel="manifest" href="/manifest.webmanifest">
+    <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230d1117'/%3E%3Cpath d='M16 6l9 10-9 10-9-10z' fill='%2358a6ff'/%3E%3C/svg%3E">
     <title>Laptop Dashboard</title>
+    <link rel="stylesheet" href="/static/vendor/xterm.css">
     <link rel="stylesheet" href="/static/app.css">
+    <script src="/static/vendor/xterm.js" defer></script>
+    <script src="/static/vendor/xterm-addon-fit.js" defer></script>
+    <script src="/static/vendor/xterm-addon-web-links.js" defer></script>
     <script src="/static/vendor/chart.umd.min.js" defer></script>
     <script src="/static/dashboard.js" defer></script>
 </head>
@@ -111,6 +121,7 @@
                 <button class="tab-btn" role="tab" id="tab-ports-btn" aria-controls="tab-ports" aria-selected="false" tabindex="-1" data-tab="ports">Ports <span class="kbd">3</span></button>
                 <button class="tab-btn" role="tab" id="tab-services-btn" aria-controls="tab-services" aria-selected="false" tabindex="-1" data-tab="services">Services <span class="kbd">4</span></button>
                 <button class="tab-btn" role="tab" id="tab-apps-btn" aria-controls="tab-apps" aria-selected="false" tabindex="-1" data-tab="apps">Apps <span class="kbd">5</span></button>
+                <button class="tab-btn" role="tab" id="tab-portal-btn" aria-controls="tab-portal" aria-selected="false" tabindex="-1" data-tab="portal">Portal <span class="kbd">P</span></button>
                 <button class="tab-btn" role="tab" id="tab-sensors-btn" aria-controls="tab-sensors" aria-selected="false" tabindex="-1" data-tab="sensors">Sensors <span class="kbd">6</span></button>
                 <button class="tab-btn" role="tab" id="tab-battery-btn" aria-controls="tab-battery" aria-selected="false" tabindex="-1" data-tab="battery">Battery <span class="kbd">7</span></button>
                 <button class="tab-btn" role="tab" id="tab-disks-btn" aria-controls="tab-disks" aria-selected="false" tabindex="-1" data-tab="disks">Disks <span class="kbd">8</span></button>
@@ -118,6 +129,7 @@
                 <button class="tab-btn" role="tab" id="tab-logs-btn" aria-controls="tab-logs" aria-selected="false" tabindex="-1" data-tab="logs">Logs <span class="kbd">0</span></button>
                 <button class="tab-btn" role="tab" id="tab-system-btn" aria-controls="tab-system" aria-selected="false" tabindex="-1" data-tab="system">System</button>
                 <button class="tab-btn" role="tab" id="tab-control-btn" aria-controls="tab-control" aria-selected="false" tabindex="-1" data-tab="control">Control</button>
+                <button class="tab-btn" role="tab" id="tab-terminal-btn" aria-controls="tab-terminal" aria-selected="false" tabindex="-1" data-tab="terminal">Terminal <span class="kbd">~</span></button>
             </div>
 
             <!-- Charts -->
@@ -143,10 +155,10 @@
                 <div class="chart-grid">
                     <div class="chart-card span-2">
                         <div class="chart-card-head">
-                            <div class="panel-title">CPU <span class="badge badge-blue mono" id="chart-cpu-now">—</span></div>
+                            <div class="panel-title">CPU &amp; temperature <span class="badge badge-blue mono" id="chart-cpu-now">—</span> <span class="badge badge-red mono" id="chart-temp-now">—</span></div>
                             <button class="btn btn-sm" type="button" data-export="cpu">PNG</button>
                         </div>
-                        <div class="chart-box tall"><canvas id="cpu-chart-lg" role="img" aria-label="CPU usage over time"></canvas></div>
+                        <div class="chart-box tall"><canvas id="cpu-chart-lg" role="img" aria-label="CPU usage and temperature over time"></canvas></div>
                     </div>
                     <div class="chart-card span-2">
                         <div class="chart-card-head">
@@ -162,14 +174,7 @@
                         </div>
                         <div class="chart-box"><canvas id="net-chart-lg" role="img" aria-label="Network throughput over time"></canvas></div>
                     </div>
-                    <div class="chart-card">
-                        <div class="chart-card-head">
-                            <div class="panel-title">CPU temperature</div>
-                            <button class="btn btn-sm" type="button" data-export="temp">PNG</button>
-                        </div>
-                        <div class="chart-box"><canvas id="temp-chart-lg" role="img" aria-label="CPU temperature over time"></canvas></div>
-                    </div>
-                    <div class="chart-card">
+                    <div class="chart-card span-2">
                         <div class="chart-card-head">
                             <div class="panel-title">Disk usage</div>
                             <button class="btn btn-sm" type="button" data-export="disk">PNG</button>
@@ -313,6 +318,49 @@
                 <div class="app-grid" id="app-grid">
                     <div class="app-empty">Waiting for app status…</div>
                 </div>
+            </div>
+
+            <!-- Portal -->
+            <div class="tab-panel" id="tab-portal" role="tabpanel" aria-labelledby="tab-portal-btn" tabindex="0" hidden>
+                <div class="panel-head portal-head">
+                    <div class="panel-title">Portal <span class="badge badge-muted mono" id="portal-count">—</span> <span class="small muted" id="portal-summary"></span></div>
+                    <div class="toolbar portal-toolbar">
+                        <div class="range-group portal-view-toggle" id="portal-view-toggle" role="group" aria-label="Portal view">
+                            <button class="range-btn portal-view-btn" type="button" data-portal-view="table" aria-pressed="false">Table</button>
+                            <button class="range-btn portal-view-btn" type="button" data-portal-view="cards" aria-pressed="true">Cards</button>
+                            <button class="range-btn portal-view-btn" type="button" data-portal-view="map" aria-pressed="false">Map</button>
+                        </div>
+                        <button class="btn btn-sm" type="button" id="portal-refresh" title="Refresh tunnels, suggestions and providers">↻ Refresh</button>
+                        <button class="btn btn-sm btn-primary" type="button" id="portal-new">+ New tunnel</button>
+                    </div>
+                </div>
+
+                <div class="portal-command-bar">
+                    <span class="portal-command-icon" aria-hidden="true">⌘</span>
+                    <input class="input portal-command-input" id="portal-command-input" type="text" placeholder="Ask Portal: “expose erp for 2 hours with password …” or “restart erp”" autocomplete="off" spellcheck="false" aria-label="Natural language Portal command">
+                    <button class="btn btn-sm" type="button" id="portal-command-run">Run</button>
+                </div>
+
+                <div class="portal-suggestions" id="portal-suggestions" hidden>
+                    <span class="portal-suggestions-label">Suggested</span>
+                    <div class="portal-chips" id="portal-suggestions-list"></div>
+                </div>
+
+                <div class="portal-empty" id="portal-empty" hidden>
+                    <div class="portal-empty-orb" aria-hidden="true">◈</div>
+                    <strong id="portal-empty-title">No tunnels yet</strong>
+                    <span class="small muted" id="portal-empty-sub">Expose a local service to the internet through a free tunnel provider.</span>
+                    <div class="portal-chips" id="portal-empty-suggestions"></div>
+                    <button class="btn btn-primary" type="button" id="portal-empty-new">+ Create your first tunnel</button>
+                </div>
+
+                <div class="portal-views" id="portal-views" hidden>
+                    <div class="portal-view" id="portal-view-table" hidden></div>
+                    <div class="portal-view" id="portal-view-cards" hidden></div>
+                    <div class="portal-view" id="portal-view-map" hidden></div>
+                </div>
+
+                <p class="small muted portal-hint">Free providers only: ngrok · Cloudflare Quick Tunnel · localhost.run · bore. Tunnels follow their service, self-heal after failures, and delete themselves at expiry. Auth is enforced natively by ngrok where possible, and by the Portal ingress proxy otherwise.</p>
             </div>
 
             <!-- Sensors -->
@@ -614,6 +662,99 @@
                     </div>
                 </div>
             </div>
+
+            <!-- Terminal -->
+            <div class="tab-panel" id="tab-terminal" role="tabpanel" aria-labelledby="tab-terminal-btn" tabindex="0" hidden>
+                <div class="panel-head terminal-head">
+                    <div class="panel-title">Terminal <span class="small muted term-title-sub">real shell on this laptop</span></div>
+                    <div class="toolbar term-toolbar">
+                        <span class="term-status" id="term-status" data-state="idle" role="status" aria-live="polite">
+                            <span class="term-status-dot" aria-hidden="true"></span>
+                            <span id="term-status-text">idle</span>
+                        </span>
+                        <button class="btn btn-sm" type="button" id="term-new" title="Open a new terminal">+ New</button>
+                        <button class="btn btn-sm" type="button" id="term-bg-toggle" aria-expanded="false" aria-controls="terminal-bg-panel" title="Terminal background and blur">🎨 Bg</button>
+                        <button class="btn btn-sm" type="button" id="term-fullscreen" aria-pressed="false" title="Fullscreen terminal">⛶ Full</button>
+                    </div>
+                </div>
+
+                <div class="terminal-bg-panel" id="terminal-bg-panel" hidden>
+                    <div class="term-bg-row">
+                        <label class="btn btn-sm term-file-btn">
+                            Choose image
+                            <input type="file" id="term-bg-file" accept="image/*" hidden>
+                        </label>
+                        <input class="input term-bg-url" id="term-bg-url" type="url" placeholder="or image URL…" inputmode="url" autocomplete="off" spellcheck="false">
+                        <button class="btn btn-sm" type="button" id="term-bg-apply-url">Use URL</button>
+                        <button class="btn btn-sm" type="button" id="term-bg-clear" title="Remove background image">Remove</button>
+                    </div>
+                    <div class="term-bg-sliders">
+                        <label class="term-slider">
+                            <span>Opacity</span>
+                            <input type="range" id="term-bg-opacity" min="0" max="100" step="1" value="70">
+                            <output id="term-bg-opacity-out">70%</output>
+                        </label>
+                        <label class="term-slider">
+                            <span>Blur</span>
+                            <input type="range" id="term-bg-blur" min="0" max="100" step="1" value="30">
+                            <output id="term-bg-blur-out">30%</output>
+                        </label>
+                        <label class="term-slider">
+                            <span>Dim</span>
+                            <input type="range" id="term-bg-dim" min="0" max="100" step="1" value="45">
+                            <output id="term-bg-dim-out">45%</output>
+                        </label>
+                    </div>
+                    <p class="small muted term-bg-note" id="term-bg-status">No background image. Upload a photo or paste an image URL, then tune opacity, blur and dim in %.</p>
+                </div>
+
+                <div class="terminal-shell" id="terminal-shell">
+                    <div class="terminal-tabs" id="terminal-tabs" role="tablist" aria-label="Open terminals" hidden></div>
+                    <div class="terminal-screen" id="terminal-screen">
+                        <div class="term-bg" id="term-bg-image" aria-hidden="true"></div>
+                        <div class="term-bg-dim" id="term-bg-overlay" aria-hidden="true"></div>
+                        <div class="terminal-sessions" id="terminal-sessions"></div>
+                        <div class="term-selection-bar" id="term-selection-bar" hidden>
+                            <span class="term-selection-count" id="term-selection-count">0 selected</span>
+                            <button class="btn btn-sm" type="button" id="term-sel-copy">Copy</button>
+                            <button class="btn btn-sm" type="button" id="term-sel-clear">Clear</button>
+                        </div>
+                        <div class="terminal-empty" id="terminal-empty">
+                            <span class="terminal-empty-icon" aria-hidden="true">&gt;_</span>
+                            <strong>No terminal open</strong>
+                            <span class="small muted terminal-empty-sub">Terminals only start when you ask. Open a real shell on this laptop.</span>
+                            <button class="btn btn-primary" type="button" id="term-start">New terminal</button>
+                        </div>
+                    </div>
+                    <div class="terminal-keys" id="terminal-keys" role="group" aria-label="Terminal special keys">
+                        <button class="term-key" type="button" data-key="esc" aria-label="Escape">Esc</button>
+                        <button class="term-key" type="button" data-key="tab" aria-label="Tab">Tab</button>
+                        <button class="term-key" type="button" data-mod="ctrl" aria-pressed="false" aria-label="Control modifier">Ctrl</button>
+                        <button class="term-key" type="button" data-mod="alt" aria-pressed="false" aria-label="Alt modifier">Alt</button>
+                        <button class="term-key" type="button" data-key="ctrlc" aria-label="Control C">^C</button>
+                        <button class="term-key" type="button" data-key="left" aria-label="Arrow left">←</button>
+                        <button class="term-key" type="button" data-key="up" aria-label="Arrow up">↑</button>
+                        <button class="term-key" type="button" data-key="down" aria-label="Arrow down">↓</button>
+                        <button class="term-key" type="button" data-key="right" aria-label="Arrow right">→</button>
+                        <button class="term-key" type="button" data-key="pipe" aria-label="Pipe">|</button>
+                        <button class="term-key" type="button" data-key="tilde" aria-label="Tilde">~</button>
+                        <button class="term-key" type="button" data-key="slash" aria-label="Slash">/</button>
+                        <button class="term-key" type="button" data-key="dash" aria-label="Dash">-</button>
+                    </div>
+                    <div class="terminal-actions" id="terminal-actions" role="group" aria-label="Terminal actions">
+                        <button class="btn btn-sm" type="button" id="term-clear" title="Clear the screen">Clear</button>
+                        <button class="btn btn-sm" type="button" id="term-copy" title="Copy selected text">Copy</button>
+                        <button class="btn btn-sm" type="button" id="term-paste" title="Paste from clipboard">Paste</button>
+                        <button class="btn btn-sm" type="button" id="term-reconnect" title="Restart this shell">Restart</button>
+                        <button class="btn btn-sm" type="button" id="term-close" title="Close this terminal">Close</button>
+                        <button class="btn btn-sm" type="button" id="term-close-all" title="Close every terminal">Close all</button>
+                        <span class="term-actions-spacer"></span>
+                        <button class="btn btn-sm term-font-btn" type="button" id="term-font-down" aria-label="Decrease terminal font size" title="Smaller text">A−</button>
+                        <button class="btn btn-sm term-font-btn" type="button" id="term-font-up" aria-label="Increase terminal font size" title="Larger text">A+</button>
+                    </div>
+                </div>
+                <p class="small muted terminal-hint">Each terminal is a real shell on this laptop and only starts when you ask. Shells keep running on the server when you reload, close the page, or disconnect; <strong>Close</strong> ends one. Open up to 8 at once. On a phone, <strong>long-press and drag</strong> terminal text to select it, then tap <strong>Copy</strong>; if <strong>Paste</strong> can't read the clipboard directly, a box opens for your phone's Paste action. Tap <strong>Ctrl</strong> or <strong>Alt</strong> once to apply it to your next key. Use <strong>Full</strong> for a fullscreen terminal (add this page to your iPhone Home Screen for a standalone app). Keep port 8080 on a trusted network.</p>
+            </div>
         </section>
 
         <footer class="small muted" style="display:flex;flex-wrap:wrap;gap:16px;justify-content:space-between">
@@ -738,6 +879,209 @@
         </div>
     </div>
 
+    <!-- Terminal paste fallback (browsers without clipboard read access) -->
+    <div class="modal-backdrop" id="term-paste-modal" hidden>
+        <div class="modal" role="dialog" aria-modal="true" aria-labelledby="term-paste-title" aria-describedby="term-paste-help">
+            <div class="modal-head">
+                <span class="modal-title" id="term-paste-title">Paste into terminal</span>
+                <button class="icon-btn" type="button" data-close-modal="term-paste-modal" aria-label="Close paste dialog">✕</button>
+            </div>
+            <div class="modal-body">
+                <p class="small muted" id="term-paste-help">Tap <strong>Paste</strong> to try the one-tap paste; if it doesn't work, long-press the box and choose your phone's Paste, then tap <strong>Insert</strong>.</p>
+                <div class="field">
+                    <label for="term-paste-input">Text to paste</label>
+                    <textarea class="input term-paste-area" id="term-paste-input" rows="5" placeholder="Long-press here and tap Paste…" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
+                </div>
+            </div>
+            <div class="modal-foot">
+                <button class="btn" type="button" data-close-modal="term-paste-modal">Cancel</button>
+                <button class="btn btn-secondary" type="button" id="term-paste-try">Paste</button>
+                <button class="btn btn-primary" type="button" id="term-paste-insert">Insert</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Portal tunnel create/edit -->
+    <div class="modal-backdrop" id="portal-modal" hidden>
+        <div class="modal wide" role="dialog" aria-modal="true" aria-labelledby="portal-modal-title">
+            <div class="modal-head">
+                <span class="modal-title" id="portal-modal-title">New tunnel</span>
+                <button class="icon-btn" type="button" data-close-modal="portal-modal" aria-label="Close tunnel form">✕</button>
+            </div>
+            <form id="portal-form" novalidate>
+                <div class="modal-body portal-form-body">
+                    <div class="portal-form-grid">
+                        <div class="field">
+                            <label for="portal-name">Name</label>
+                            <input class="input" id="portal-name" name="name" type="text" required maxlength="32" placeholder="erp" autocomplete="off" spellcheck="false">
+                            <span class="small muted">Lowercase slug: a–z, 0–9, hyphens (max 32). Used as tunnel ID.</span>
+                        </div>
+                        <div class="field">
+                            <label for="portal-provider">Provider</label>
+                            <select class="select" id="portal-provider" name="provider"></select>
+                            <span class="small muted" id="portal-provider-hint"></span>
+                        </div>
+                        <div class="field">
+                            <label for="portal-target-service">Target service <span class="muted">(optional)</span></label>
+                            <select class="select" id="portal-target-service" name="target_service"></select>
+                            <span class="small muted">Auto-starts and stops with this service when possible.</span>
+                        </div>
+                        <div class="field">
+                            <label for="portal-port">Local port</label>
+                            <input class="input" id="portal-port" name="local_port" type="number" min="1" max="65535" required placeholder="5000" inputmode="numeric" list="portal-port-list">
+                            <datalist id="portal-port-list"></datalist>
+                        </div>
+                    </div>
+
+                    <div class="portal-form-grid">
+                        <div class="field" data-provider-field="ngrok" hidden>
+                            <label for="portal-custom-domain">Custom domain <span class="muted">(ngrok only, optional)</span></label>
+                            <input class="input" id="portal-custom-domain" type="text" placeholder="app.example.com" autocomplete="off" spellcheck="false">
+                        </div>
+                        <div class="field" data-provider-field="localhost.run" hidden>
+                            <label for="portal-subdomain">Subdomain <span class="muted">(localhost.run, optional)</span></label>
+                            <input class="input" id="portal-subdomain" type="text" placeholder="myapp" autocomplete="off" spellcheck="false">
+                        </div>
+                        <div class="field">
+                            <label for="portal-auth-type">Access control</label>
+                            <select class="select" id="portal-auth-type" name="auth_type">
+                                <option value="none">Public — no auth</option>
+                                <option value="basic">Basic auth — username &amp; password</option>
+                                <option value="oauth">OAuth — Google/GitHub/etc</option>
+                                <option value="ip">IP allowlist — CIDR rules</option>
+                            </select>
+                            <span class="small muted" id="portal-auth-hint"></span>
+                        </div>
+                        <div class="field">
+                            <label for="portal-expiry">Expire after <span class="muted">(minutes, optional)</span></label>
+                            <input class="input" id="portal-expiry" type="number" min="1" max="43200" step="1" placeholder="never" inputmode="numeric">
+                            <label class="switch" for="portal-clear-expiry" id="portal-clear-expiry-wrap" hidden>
+                                <input type="checkbox" id="portal-clear-expiry"> clear current expiry
+                            </label>
+                        </div>
+                    </div>
+
+                    <div class="portal-auth-panel" data-auth-field="none" hidden>
+                        <p class="small muted">Anyone with the public URL can reach this service.</p>
+                    </div>
+                    <div class="portal-auth-panel" data-auth-field="basic" hidden>
+                        <div class="portal-form-grid">
+                            <div class="field">
+                                <label for="portal-basic-user">Username</label>
+                                <input class="input" id="portal-basic-user" type="text" maxlength="64" placeholder="admin" autocomplete="off" spellcheck="false">
+                            </div>
+                            <div class="field">
+                                <label for="portal-basic-pass">Password</label>
+                                <input class="input" id="portal-basic-pass" type="password" maxlength="128" placeholder="required" autocomplete="new-password">
+                                <span class="small muted" id="portal-basic-hint"></span>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="portal-auth-panel" data-auth-field="oauth" hidden>
+                        <div class="portal-form-grid">
+                            <div class="field">
+                                <label for="portal-oauth-provider">OAuth provider</label>
+                                <select class="select" id="portal-oauth-provider">
+                                    <option value="google">Google</option>
+                                    <option value="github">GitHub</option>
+                                    <option value="microsoft">Microsoft</option>
+                                    <option value="facebook">Facebook</option>
+                                    <option value="gitlab">GitLab</option>
+                                    <option value="linkedin">LinkedIn</option>
+                                    <option value="twitch">Twitch</option>
+                                    <option value="amazon">Amazon</option>
+                                </select>
+                            </div>
+                            <div class="field">
+                                <label for="portal-oauth-client-id">Client ID <span class="muted">(optional)</span></label>
+                                <input class="input" id="portal-oauth-client-id" type="text" autocomplete="off" spellcheck="false">
+                            </div>
+                            <div class="field">
+                                <label for="portal-oauth-client-secret">Client secret <span class="muted">(optional)</span></label>
+                                <input class="input" id="portal-oauth-client-secret" type="password" autocomplete="new-password">
+                            </div>
+                        </div>
+                        <p class="small muted">Enforced natively by ngrok. Supply your own OAuth app credentials, or leave both blank to use ngrok's.</p>
+                    </div>
+                    <div class="portal-auth-panel" data-auth-field="ip" hidden>
+                        <div class="portal-form-grid">
+                            <div class="field">
+                                <label for="portal-ip-allow">Allowed IPs / CIDRs <span class="muted">(one per line)</span></label>
+                                <textarea class="input portal-cidr-area mono" id="portal-ip-allow" rows="3" placeholder="203.0.113.7&#10;10.0.0.0/8" autocomplete="off" spellcheck="false"></textarea>
+                            </div>
+                            <div class="field">
+                                <label for="portal-ip-deny">Denied IPs / CIDRs <span class="muted">(optional)</span></label>
+                                <textarea class="input portal-cidr-area mono" id="portal-ip-deny" rows="3" placeholder="192.0.2.10" autocomplete="off" spellcheck="false"></textarea>
+                            </div>
+                        </div>
+                        <p class="small muted" id="portal-ip-hint"></p>
+                    </div>
+
+                    <div class="portal-routes-section">
+                        <div class="panel-head" style="margin-bottom:0">
+                            <div class="panel-title">Multi-service routes <span class="small muted">optional path prefixes → local ports</span></div>
+                            <button class="btn btn-sm" type="button" id="portal-add-route">+ Add route</button>
+                        </div>
+                        <p class="small muted">One tunnel fronts several local services: <span class="mono">https://…/erp</span> → port 5000. Longest prefix wins, and auth applies to every route.</p>
+                        <div class="portal-routes-list" id="portal-routes-list"></div>
+                    </div>
+
+                    <label class="switch" for="portal-autostart">
+                        <input type="checkbox" id="portal-autostart" checked> auto-start when the target service is running (and restore on dashboard boot)
+                    </label>
+                    <p class="small muted">TLS terminates at the tunnel provider; local upstreams are HTTP only.</p>
+                </div>
+                <div class="modal-foot">
+                    <button class="btn" type="button" data-close-modal="portal-modal">Cancel</button>
+                    <button class="btn btn-primary" type="submit" id="portal-save">Create tunnel</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Portal QR sheet -->
+    <div class="modal-backdrop portal-qr-backdrop" id="portal-qr-modal" hidden>
+        <div class="modal portal-qr-modal" role="dialog" aria-modal="true" aria-labelledby="portal-qr-title">
+            <div class="modal-head">
+                <span class="modal-title" id="portal-qr-title">Tunnel QR</span>
+                <button class="icon-btn" type="button" data-close-modal="portal-qr-modal" aria-label="Close QR code">✕</button>
+            </div>
+            <div class="modal-body portal-qr-body">
+                <div class="portal-qr-frame">
+                    <span class="small muted" id="portal-qr-loading">Generating QR…</span>
+                    <img id="portal-qr-img" alt="QR code for tunnel public URL" width="260" height="260" hidden>
+                </div>
+                <p class="small portal-qr-error" id="portal-qr-error" hidden></p>
+                <p class="portal-qr-url mono" id="portal-qr-url"></p>
+                <div class="portal-qr-actions">
+                    <button class="btn btn-sm" type="button" id="portal-qr-copy">Copy URL</button>
+                    <a class="btn btn-sm" type="button" id="portal-qr-open" href="#" target="_blank" rel="noopener">Open ↗</a>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Portal natural-language command preview -->
+    <div class="modal-backdrop" id="portal-command-modal" hidden>
+        <div class="modal" role="dialog" aria-modal="true" aria-labelledby="portal-command-title">
+            <div class="modal-head">
+                <span class="modal-title" id="portal-command-title">Portal command</span>
+                <button class="icon-btn" type="button" data-close-modal="portal-command-modal" aria-label="Close command preview">✕</button>
+            </div>
+            <div class="modal-body portal-command-body">
+                <div class="field">
+                    <span class="info-label">Your command</span>
+                    <code class="portal-command-echo" id="portal-command-echo"></code>
+                </div>
+                <div class="portal-intent" id="portal-command-preview"></div>
+            </div>
+            <div class="modal-foot">
+                <button class="btn" type="button" data-close-modal="portal-command-modal">Cancel</button>
+                <button class="btn btn-primary" type="button" id="portal-command-confirm" disabled>Run command</button>
+            </div>
+        </div>
+    </div>
+
     <!-- Alerts -->
     <div class="modal-backdrop" id="alerts-modal" hidden>
         <div class="modal" role="dialog" aria-modal="true" aria-labelledby="alerts-title">
@@ -779,6 +1123,8 @@
                 <dl class="help-grid">
                     <dt>Command palette</dt><dd><span class="kbd-key">Ctrl</span> <span class="kbd-key">K</span></dd>
                     <dt>Switch tabs</dt><dd><span class="kbd-key">1</span>–<span class="kbd-key">9</span>, <span class="kbd-key">0</span></dd>
+                    <dt>Open terminal</dt><dd><span class="kbd-key">~</span></dd>
+                    <dt>Open Portal</dt><dd><span class="kbd-key">P</span></dd>
                     <dt>Toggle theme</dt><dd><span class="kbd-key">T</span></dd>
                     <dt>Settings</dt><dd><span class="kbd-key">S</span></dd>
                     <dt>Refresh current view</dt><dd><span class="kbd-key">R</span></dd>

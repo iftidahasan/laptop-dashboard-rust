@@ -13,7 +13,7 @@ runtime services.
 | Category | Details |
 |----------|---------|
 | **Overview** | CPU / RAM / disk / network cards with live sparklines, load average, temperatures |
-| **Charts** | Interactive Chart.js charts (CPU per-core, memory stack, network stack, temperature, disk, battery), 1m–24h range, PNG/CSV export |
+| **Charts** | Interactive Chart.js charts (CPU usage + temperature dual-axis with optional per-core, memory stack, network stack, disk, battery), 1m–24h range, PNG/CSV export |
 | **Processes** | Top 100 by CPU+memory, sortable, tree view, user/CPU/memory filters, kill with signal choice |
 | **Ports** | Listening TCP/UDP sockets with PID, process, user, command, `/etc/services` names, state filters, kill-on-port |
 | **Services** | systemd units + Docker containers; start/stop/restart/reload/enable/disable, journal/log viewer |
@@ -24,8 +24,9 @@ runtime services.
 | **Logs** | journalctl, dmesg, docker logs; unit/priority/line filters, search highlighting, auto-scroll, export |
 | **System** | DMI hardware summary, kernel cmdline, modules, filtered environment, package count |
 | **Control** | Display, volume, brightness, media, mic, Bluetooth, keyboard backlight, lock/sleep/hibernate, power profile |
+| **Terminal** | Real PTY login shell (`$SHELL -l` via `portable-pty`) rendered with vendored xterm.js; opt-in multi-tab sessions (up to 8) persisted server-side across reloads/page closes/disconnects, iPhone-friendly CSS fullscreen, custom background image with opacity/blur/dim, fit/resize, copy/paste/restart/clear, long-press touch selection + copy, phone special-key row with sticky Ctrl/Alt/^C |
 | **UX** | Dark/light/auto themes, compact/wide/full widths, high contrast, reduced motion, keyboard shortcuts, command palette, threshold alerts, phone layout with 2×2 stat cards, touch targets, scrollable tabs, stacked process/service/port cards, bottom-sheet dialogs, safe-area insets |
-| **Security** | Binds `0.0.0.0:8080` for loopback + Tailscale/LAN access; CSRF header + allowlists on all mutating endpoints; no auth |
+| **Security** | Binds `0.0.0.0:8080` for loopback + Tailscale/LAN access; CSRF header + allowlists on all mutating endpoints; `/ws/terminal` same-origin `Origin` check + 8-session cap; no auth |
 
 ---
 
@@ -51,11 +52,11 @@ Or use `./run.sh`.
 ```
 ┌──────────────────────────────────────────────────────────────────┐
 │                         Axum HTTP Server                          │
-│  ┌────────────┐   ┌────────────┐   ┌────────────────────────┐    │
-│  │ REST /api  │   │  WS /ws    │   │ Static SPA + /api/docs │    │
-│  └─────┬──────┘   └─────┬──────┘   └────────────────────────┘    │
-│        │                │                                         │
-│        ▼                ▼                                         │
+│  ┌────────────┐   ┌─────────────────────┐   ┌──────────────────┐ │
+│  │ REST /api  │   │ WS /ws + /ws/terminal│   │ Static SPA + docs│ │
+│  └─────┬──────┘   └──────────┬──────────┘   └──────────────────┘ │
+│        │                     │                                    │
+│        ▼                     ▼                                    │
 │  ┌───────────────────────────────────────────────────────┐       │
 │  │            AppState (Arc<tokio::sync::Mutex<…>>)       │       │
 │  │  System · Disks · Networks · Components · prev rates   │       │
@@ -78,8 +79,13 @@ Design constraints:
 - **Collectors are pure functions** (`get_*`) that take `&System` / `&mut Disks`
   and return serializable structs.
 - **All locks are short-lived** — acquire, collect, release, then broadcast.
-- **No frontend build** — HTML/CSS/JS are static files; Chart.js is vendored so
-  the dashboard works offline.
+- **No frontend build** — HTML/CSS/JS are static files; Chart.js and xterm.js
+  are vendored so the dashboard works offline.
+- **Terminal sessions are server-owned** — `AppState.terminals` holds a
+  registry of up to 8 persistent PTY sessions. Each session has a dedicated
+  reader/writer thread pair, a 1 MiB output ring keyed by absolute byte
+  offsets, and a broadcast event channel. WebSockets attach/detach without
+  killing the shell; the terminal never touches the metrics broadcast channel.
 
 ---
 
@@ -92,12 +98,18 @@ laptop-dashboard-rust/
 ├── src/
 │   └── main.rs                  # Backend: collectors, WS, REST, control
 ├── static/
-│   ├── index.html               # SPA shell (12 tabs, modals)
+│   ├── index.html               # SPA shell (13 tabs, modals)
 │   ├── app.css                  # Themes, layout, components, responsive rules
-│   ├── dashboard.js             # WS client, charts, tables, settings, palette
+│   ├── dashboard.js             # WS client, charts, tables, terminal, palette
 │   ├── api-docs.html            # Rendered OpenAPI endpoint list (/api/docs)
+│   ├── manifest.webmanifest     # PWA manifest (/manifest.webmanifest)
+│   ├── icons/                   # apple-touch-icon + 192/512 PWA icons
 │   └── vendor/
-│       └── chart.umd.min.js     # Chart.js 4.4.1 (vendored, no CDN dependency)
+│       ├── chart.umd.min.js     # Chart.js 4.4.1 (vendored, no CDN dependency)
+│       ├── xterm.js             # xterm.js 5.5.0
+│       ├── xterm.css
+│       ├── xterm-addon-fit.js   # fit addon 0.10.0
+│       └── xterm-addon-web-links.js # web-links addon 0.11.0
 ├── docs/
 │   ├── architecture.md
 │   ├── api.md
@@ -127,6 +139,7 @@ the working directory changes.
 | Logs | `journalctl`, `dmesg`, `docker logs` | On demand |
 | System | DMI, `/proc`, `dpkg`/`rpm`/`pacman` | Init + on demand |
 | Control | CLI allowlist | On demand |
+| Terminal | PTY (`portable-pty`) running `$SHELL -l` | WS `/ws/terminal` (live) |
 
 ### REST Endpoints
 
@@ -147,11 +160,15 @@ the working directory changes.
 | GET | `/api/health` | status/version |
 | GET | `/api/openapi.json` | OpenAPI 3.0 |
 | GET | `/api/docs` | Rendered API reference (HTML) |
+| GET | `/manifest.webmanifest` | PWA manifest (`application/manifest+json`) |
 | GET | `/metrics` | Prometheus text |
 | POST | `/api/control` | `ControlResponse` |
 | POST | `/api/process/kill` | `ControlResponse` |
 | POST | `/api/service/action` | `ControlResponse` |
 | POST | `/api/apps/action` | `ControlResponse` |
+| GET | `/api/terminal/sessions` | Live persistent terminal sessions |
+| POST | `/api/terminal/close` | `ControlResponse` (terminate a session) |
+| WS | `/ws/terminal` | Persistent PTY shell session (create/attach, binary frames + JSON control) |
 
 ### WebSocket `/ws`
 
@@ -168,6 +185,40 @@ Server → client only. Messages are `{ "type": "<Type>", "data": <payload> }`.
 | `Services` | 30 s |
 | `Battery` | 30 s |
 | `Disks` | 30 s |
+
+### WebSocket `/ws/terminal`
+
+Persistent, server-owned PTY shells. A session is created by upgrading
+`/ws/terminal` without `id`; upgrading with `?id=<uuid>&after=<byte-offset>`
+attaches to an existing session and replays buffered output from that offset
+(or the retained 1 MiB ring when `after` is omitted/out of range). Browser
+upgrades are checked for same-origin `Origin` against `Host` (non-browser
+clients without `Origin` are allowed), and concurrent sessions are capped at
+8. Binary frames carry input (`i` + bytes) and resizes (`r` + big-endian u16
+cols/rows) client→server, and raw PTY output server→client; JSON text frames
+carry input/resize fallbacks, the initial `attached` message
+(`{ "type": "attached", "id": "...", "offset": ... }`), and `exit`/`error`
+events. Closing the socket only detaches — shells keep running and buffering
+output in the background. Natural shell exit removes the session; explicit
+termination uses `POST /api/terminal/close` (CSRF header required). Full
+protocol: [`api.md`](api.md#websocket-wsterminal).
+
+The frontend opens one WebSocket per **terminal tab** (never on tab open; the
+terminal panel shows an empty state with **New terminal** until requested) and
+reconnects with `after=<last byte offset>` after drops. On page load it fetches
+`GET /api/terminal/sessions` and restores live sessions with metadata (number,
+title, active) from `localStorage` (`ld.term.sessions.v1`). Sessions stay
+attached across dashboard tab switches, are capped at 8 in the UI too, and end
+only on explicit Close/Close all/Restart (which POST `/api/terminal/close`) or
+natural shell exit. Mobile text selection is a custom touch controller because
+vendored xterm.js 5.5.0 lacks touch selection: long-press anchors a word, drag
+(or edge auto-scroll) uses `term.select()` with buffer coordinates, and a
+floating selection bar offers Copy/Clear; copy uses the Clipboard API with an
+`execCommand('copy')` fallback. Paste uses `navigator.clipboard.readText()` when
+the page is a secure context and permission allows it; otherwise it opens a
+textarea modal for the phone's native long-press Paste action. Background/font preferences are stored
+per-browser in `localStorage` (`ld.term.v1`); fullscreen uses a CSS fixed layer
+driven by `visualViewport` so it works on iOS Safari.
 
 Full payloads: [`api.md`](api.md).
 
